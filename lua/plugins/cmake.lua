@@ -10,7 +10,11 @@ return {
         nargs = "?",
         desc = "C++ project: configure + build + clangd + tests",
         complete = function()
-          return { "debug", "release", "coverage", "profile" }
+          local g = require("util.gtest")
+          local root = g.root()
+          return root and vim.tbl_map(function(p)
+            return p.name
+          end, g.configure_presets(root)) or {}
         end,
       })
     end,

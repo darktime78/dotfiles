@@ -120,7 +120,7 @@ cp -r ~/.config/nvim/project-template ~/demo && cd ~/demo && git init && nvim sr
 
 | Key | Action |
 |---|---|
-| `<leader>mi` | `:CppInit [preset]`: configure + build + clangd + tests (offers the template in an empty folder) |
+| `<leader>mi` | `:CppInit [preset]`: configure + build + clangd + tests (offers the template in an empty folder; a list of presets when there is no `debug` one) |
 | `<leader>mg` | Generate (configure) |
 | `<leader>mb` / `<leader>mB` | Build / clean + build |
 | `<leader>mr` / `<leader>md` | Run / debug launch target (gdb) |
@@ -155,7 +155,7 @@ cp -r ~/.config/nvim/project-template ~/demo && cd ~/demo && git init && nvim sr
 
 | Key | Action |
 |---|---|
-| `<leader>tC` | Build coverage preset, run tests, show coverage + summary |
+| `<leader>tC` | Coverage for any CMake project (own `build/coverage`, or the `coverage` preset): build, ctest, gcovr / lcov, gutter + summary |
 | `<leader>tm` | Missing tests from coverage: stubs / OpenCode / list (`:GtestMissing`) |
 | `<leader>tg` | GoogleTest without cmake-tools: configure + build + map tests |
 | `<leader>tL` | Load the last coverage report |
@@ -227,6 +227,10 @@ perfanno finds them; collapsed stacks and SVGs go to `build/perf/`.
 | `<leader>gR` | Repository history |
 | `<leader>gM` | Branch vs main in Diffview, for reviewing a PR before pushing |
 | `<leader>gx` | List merge conflicts in quickfix |
+| `<leader>gm` | Git menu: every action below by name |
+| `<leader>gw` | Switch branch (local or remote, newest first; `+ new branch`); changes in the way → offers to stash them |
+| `<leader>gF` / `<leader>gu` / `<leader>gU` | Fetch (all, prune) / pull / push (the first push of a branch sets its upstream) |
+| `<leader>gz` / `<leader>gZ` | Stash (with new files, optional message) / pick a stash: pop, apply, drop, show diff |
 | `co` `ct` `cb` `c0`, `]x` `[x` | In a conflicted file: take ours / theirs / both / none, next / previous conflict |
 | `<leader>gT` / `<leader>gW` | Toggle inline blame / word diff |
 
@@ -280,6 +284,26 @@ switch) re-links the database and restarts clangd when it changed, every build r
 tests, so the test summary keeps working across rebuilds. The coverage and profile presets
 don't touch the root database. New `tests/*_test.cpp` files are built without editing
 CMakeLists.txt.
+
+**Projects with modules** (`root/CMakeLists.txt` + `root/sources/module1/CMakeLists.txt`): the
+project is the outermost CMakeLists.txt (up to the repository top; folders without one in
+between are fine). Opening a file of the project moves Neovim's cwd there, so cmake-tools
+(`<leader>mb` builds the cwd's project) and the test summary work on the whole project from
+any module; tests of every module are found and mapped to their executables
+(`out/dev/sources/module1/module1_tests`). Off: `vim.g.cmake_auto_cd = false`.
+
+**Presets:** `debug` when CMakePresets.json has it, else the one picked before (with
+`<leader>mp` or the list) or the only one; otherwise a list asks once per project (also
+for the background configure, `<leader>tg` and `<leader>tC`). The build folder is the
+preset's `binaryDir`, the build preset the one whose `configurePreset` matches.
+CMakeUserPresets.json and `include` are read too.
+
+**Coverage** (`<leader>tC`) needs no project setup: the project's preset (or plain cmake) is
+configured into `build/coverage` with `--coverage`, everything is built, ctest runs (failing
+tests still give a report), then gcovr (or lcov) writes `build/coverage/coverage.info` and
+HTML, without tests, build folders, `_deps/` and vendored code. A `coverage` preset (the
+template) is used as it is. `<leader>tm` then puts stubs into the module's own
+`tests/<name>_test.cpp`.
 
 Without `:CppInit`: copy `project-template/`, open any `.cpp` file: the first time, `cmake --preset debug` runs
 in the background (GoogleTest is downloaded), then clangd restarts with the real flags.
@@ -393,8 +417,9 @@ On save: `.c/.cpp/.h/.hpp` → clang-format (nearest `.clang-format`, else Googl
 
 ## Notes
 
-* Start Neovim in the project root: cmake-tools, the coverage helper and gcovr's relative paths
-  all use the current directory.
+* cmake-tools works on the current directory: opening a file of a CMake project moves the cwd
+  to its top-level CMakeLists.txt (`vim.g.cmake_auto_cd = false` turns that off; then start
+  Neovim in the project root).
 * The DAP adapter starts gdb with `-nh` so `~/.gdbinit` (gdb-dashboard) does not write into the
   DAP stream. Pretty printers for the STL still load through gdb's auto-load.
 * neotest-gtest needs the test executable built. If it cannot work out which binary belongs to a

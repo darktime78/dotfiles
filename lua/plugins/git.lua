@@ -45,6 +45,21 @@ return {
     },
   },
 
+  -- one key per everyday command (util/git.lua); LazyVim's gs status, gl log, gS stashes
+  -- and lazygit (gg) stay
+  {
+    "folke/snacks.nvim",
+    keys = {
+      { "<leader>gm", function() require("util.git").menu() end, desc = "Git menu (all actions)" },
+      { "<leader>gw", function() require("util.git").checkout() end, desc = "Switch branch (or new)" },
+      { "<leader>gF", function() require("util.git").fetch() end, desc = "Fetch (all, prune)" },
+      { "<leader>gu", function() require("util.git").pull() end, desc = "Pull" },
+      { "<leader>gU", function() require("util.git").push() end, desc = "Push (sets upstream)" },
+      { "<leader>gz", function() require("util.git").stash() end, desc = "Stash (with untracked)" },
+      { "<leader>gZ", function() require("util.git").stash_list() end, desc = "Stashes: pop / apply / drop" },
+    },
+  },
+
   {
     "akinsho/git-conflict.nvim",
     version = "*",

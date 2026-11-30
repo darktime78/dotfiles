@@ -193,7 +193,9 @@ function M.scan()
   local files = M.parse_lcov(io.lines(lcov), function(sf)
     local p = vim.fs.normalize(sf:sub(1, 1) == "/" and sf or vim.fs.joinpath(r, sf))
     local rel = p:sub(#r + 2)
-    if p:sub(1, #r + 1) ~= r .. "/" or rel:match("^tests?/") or rel:match("^build/") or rel:find("_deps/", 1, true) then
+    local skip = ("/" .. rel):match("/tests?/") or ("/" .. rel):match("/build[^/]*/") or rel:find("_deps/", 1, true)
+      or ("/" .. rel):match("/cmake%-build[^/]*/") or vim.fs.basename(rel):match("_test%.%w+$")
+    if p:sub(1, #r + 1) ~= r .. "/" or skip then
       return nil
     end
     return p
@@ -231,30 +233,75 @@ function M.list(gaps)
   vim.cmd("copen")
 end
 
----The test file for a source: tests/<stem>_test.cpp, else a test file that includes
----its header, else a new tests/<stem>_test.cpp
+---Directories from the source's folder up to the project root
+local function ancestors(r, src)
+  local out, d = {}, vim.fs.dirname(src)
+  while d and #d >= #r do
+    out[#out + 1] = d
+    if d == r then
+      break
+    end
+    d = vim.fs.dirname(d)
+  end
+  return out
+end
+
+---The test file for a source, nearest first (the module's tests/ before the root's):
+---<dir>/tests/<stem>_test.cpp, else a test file that includes its header, else a new
+---<stem>_test.cpp in the nearest tests/ (or test/) folder, else in <root>/tests
 local function test_file_for(r, src)
   local stem = vim.fn.fnamemodify(src, ":t:r")
-  local direct = vim.fs.joinpath(r, "tests", stem .. "_test.cpp")
-  if vim.uv.fs_stat(direct) then
-    return direct, stem, false
+  local dirs = ancestors(r, src)
+  for _, d in ipairs(dirs) do
+    for _, t in ipairs({ "tests", "test" }) do
+      local f = d .. "/" .. t .. "/" .. stem .. "_test.cpp"
+      if vim.uv.fs_stat(f) then
+        return f, stem, false
+      end
+    end
   end
-  for _, f in ipairs(vim.fn.glob(r .. "/tests/*.cpp", false, true)) do
+  local files = require("util.gtest").test_files(r)
+  table.sort(files, function(a, b) -- nearer to the source first
+    local function shared(x)
+      local n = 0
+      while n < #x and n < #src and x:sub(n + 1, n + 1) == src:sub(n + 1, n + 1) do
+        n = n + 1
+      end
+      return n
+    end
+    return shared(a) > shared(b)
+  end)
+  for _, f in ipairs(files) do
     local text = table.concat(vim.fn.readfile(f), "\n")
-    if text:find(stem .. "%.h") then
+    if text:find("[/\"<]" .. vim.pesc(stem) .. "%.h") then
       return f, stem, false
     end
   end
-  return direct, stem, true
+  for _, d in ipairs(dirs) do
+    for _, t in ipairs({ "tests", "test" }) do
+      if vim.fn.isdirectory(d .. "/" .. t) == 1 then
+        return d .. "/" .. t .. "/" .. stem .. "_test.cpp", stem, true
+      end
+    end
+  end
+  return r .. "/tests/" .. stem .. "_test.cpp", stem, true
 end
 
-local function header_for(r, stem)
-  local h = vim.fn.glob(r .. "/include/**/" .. stem .. ".h*", false, true)[1]
-    or vim.fn.glob(r .. "/src/**/" .. stem .. ".h*", false, true)[1]
-  if not h then
-    return nil
+---#include path of the source's header: relative to the nearest include/ folder that has
+---it (module1/include/module1/led.hpp -> "module1/led.hpp"), else next to the source
+local function header_for(r, stem, src)
+  for _, d in ipairs(src and ancestors(r, src) or { r }) do
+    local h = vim.fn.glob(d .. "/include/**/" .. stem .. ".h*", false, true)[1]
+    if h then
+      return h:sub(#d + #"/include/" + 1)
+    end
+    for _, ext in ipairs({ ".hpp", ".h", ".hh", ".hxx" }) do
+      if vim.uv.fs_stat(d .. "/" .. stem .. ext) then
+        return d == vim.fs.dirname(src or "") and (stem .. ext) or (d:sub(#r + 2) .. "/" .. stem .. ext)
+      end
+    end
   end
-  return (h:gsub("^" .. vim.pesc(r) .. "/include/", ""):gsub("^" .. vim.pesc(r) .. "/", ""))
+  return nil
 end
 
 function M.stubs(gaps)
@@ -264,7 +311,7 @@ function M.stubs(gaps)
     if g.kind == "uncalled" then
       local tf, stem, new = test_file_for(r, g.path)
       if not by_file[tf] then
-        by_file[tf] = { stem = stem, new = new, gaps = {} }
+        by_file[tf] = { stem = stem, new = new, src = g.path, gaps = {} }
         order[#order + 1] = tf
       end
       table.insert(by_file[tf].gaps, g)
@@ -291,7 +338,7 @@ function M.stubs(gaps)
       if text == "" then
         out[#out + 1] = "#include <gtest/gtest.h>"
         out[#out + 1] = ""
-        local h = header_for(r, e.stem)
+        local h = header_for(r, e.stem, e.src)
         if h then
           out[#out + 1] = ('#include "%s"'):format(h)
         end
@@ -303,7 +350,15 @@ function M.stubs(gaps)
       added = added + #chunks
       first = first or tf
       if e.new then
-        vim.notify("new test file " .. tf:sub(#r + 2) .. ": the template's CMakeLists builds tests/*_test.cpp", vim.log.levels.INFO)
+        -- the template globs tests/*_test.cpp; elsewhere the test target has to list it
+        local cml = io.open(vim.fs.dirname(vim.fs.dirname(tf)) .. "/CMakeLists.txt")
+        local globbed = cml and cml:read("*a"):find("GLOB[^)]*_test", 1, false)
+        if cml then
+          cml:close()
+        end
+        vim.notify("new test file " .. tf:sub(#r + 2)
+          .. (globbed and "" or "\nadd it to the test target in CMakeLists.txt (add_executable / target_sources)"),
+          vim.log.levels.INFO, { title = "Missing tests" })
       end
     end
   end
