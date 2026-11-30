@@ -46,9 +46,16 @@ end
 function M.after_configure()
   once("configure", function()
     local root = g.root()
-    if root then
-      M.refresh_clangd(root)
+    if not root then
+      return
     end
+    -- a preset picked in cmake-tools (<leader>mp) is the project's preset from now on
+    local okc, cmake = pcall(require, "cmake-tools")
+    local cfg = okc and cmake.get_config()
+    if cfg and tostring(cfg.cwd) == root and cfg.configure_preset then
+      g.remember_preset(root, cfg.configure_preset)
+    end
+    M.refresh_clangd(root)
   end)
 end
 
@@ -123,31 +130,11 @@ local function copy_template(dest)
   return true
 end
 
-local function has_preset(root, name)
-  local f = io.open(root .. "/CMakePresets.json")
-  if not f then
-    return false, false
-  end
-  local okj, json = pcall(vim.json.decode, f:read("*a"))
-  f:close()
-  if not okj then
-    return false, false
-  end
-  local conf, buildp = false, false
-  for _, p in ipairs(json.configurePresets or {}) do
-    conf = conf or p.name == name
-  end
-  for _, p in ipairs(json.buildPresets or {}) do
-    buildp = buildp or p.name == name
-  end
-  return conf, buildp
-end
-
----@param preset string? configure preset (default "debug")
+---@param preset string? configure preset (default: the project's one, "debug", else a list)
 function M.init(preset)
-  preset = (preset and preset ~= "") and preset or "debug"
+  preset = (preset and preset ~= "") and preset or nil
   local cwd = vim.uv.cwd()
-  local root = vim.uv.fs_stat(cwd .. "/CMakeLists.txt") and g.root(cwd .. "/CMakeLists.txt") or g.root()
+  local root = g.root_dir(cwd) or g.root()
   if not root then
     local empty = #vim.fn.readdir(cwd) == 0
     local q = ("No CMakeLists.txt in %s.%s Create a project from the template here?"):format(
@@ -159,59 +146,70 @@ function M.init(preset)
       return notify("no template at " .. template_dir(), vim.log.levels.ERROR)
     end
     notify("project created from the template")
-    root = cwd
+    root = vim.uv.fs_realpath(cwd) or cwd
   end
-  if root ~= cwd then
-    vim.cmd.cd(vim.fn.fnameescape(root))
+  if root ~= vim.uv.cwd() then
+    vim.cmd.cd(vim.fn.fnameescape(root)) -- cmake-tools and neotest work on the cwd's project
     notify("cd " .. root)
   end
 
-  local okc, cmake = pcall(require, "cmake-tools")
-  if not okc then
-    return g.setup_project() -- no cmake-tools: plain cmake
-  end
-  M.hook_cmake_tools()
-  local cfg = cmake.get_config()
-  if tostring(cfg.cwd) ~= root then
-    cfg.cwd = root
-    pcall(cmake.register_autocmd)
-    pcall(cmake.register_autocmd_provided_by_users)
-  end
-  local conf, buildp = has_preset(root, preset)
-  if conf then
-    cfg.configure_preset = preset
-    if buildp then
-      cfg.build_preset = preset
+  local function with_preset(p)
+    local okc, cmake = pcall(require, "cmake-tools")
+    if not okc then
+      return g.setup_project() -- no cmake-tools: plain cmake
     end
-  elseif vim.uv.fs_stat(root .. "/CMakePresets.json") then
-    notify("no configure preset '" .. preset .. "': pick one", vim.log.levels.WARN)
-  end
+    M.hook_cmake_tools()
+    local cfg = cmake.get_config()
+    if tostring(cfg.cwd) ~= root then
+      cfg.cwd = root
+      pcall(cmake.register_autocmd)
+      pcall(cmake.register_autocmd_provided_by_users)
+    end
+    if p then
+      g.use_preset(root, p) -- cmake-tools: this configure preset + its build preset
+    end
 
-  notify("configure (" .. (conf and preset or "cmake-tools") .. ") …")
-  cmake.generate({ bang = false, fargs = {} }, function(r)
-    if not ok_result(r) then
-      return vim.schedule(function()
-        notify("configure failed: " .. tostring(r and r.message or "") .. " (<leader>mo shows the output)", vim.log.levels.ERROR)
-      end)
-    end
-    vim.schedule(function()
-      notify("build …")
-      cmake.build({ fargs = {} }, function(b)
-        vim.schedule(function()
-          if not ok_result(b) then
-            return notify("build failed (<leader>mo shows the output)", vim.log.levels.ERROR)
-          end
-          M.refresh_clangd(root)
-          g.map_tests()
-          notify(table.concat({
-            "ready: clangd, CMake, tests",
-            "<leader>tt / <leader>tr run tests, <leader>ts summary",
-            "<leader>tC coverage, <leader>tm missing tests",
-          }, "\n"))
+    notify("configure (" .. (p or "cmake-tools") .. ") …")
+    cmake.generate({ bang = false, fargs = {} }, function(r)
+      if not ok_result(r) then
+        return vim.schedule(function()
+          notify("configure failed: " .. tostring(r and r.message or "") .. " (<leader>mo shows the output)", vim.log.levels.ERROR)
+        end)
+      end
+      vim.schedule(function()
+        notify("build …")
+        cmake.build({ fargs = {} }, function(b)
+          vim.schedule(function()
+            if not ok_result(b) then
+              return notify("build failed (<leader>mo shows the output)", vim.log.levels.ERROR)
+            end
+            M.refresh_clangd(root)
+            g.map_tests()
+            notify(table.concat({
+              "ready: clangd, CMake, tests",
+              "<leader>tt / <leader>tr run tests, <leader>ts summary",
+              "<leader>tC coverage, <leader>tm missing tests",
+            }, "\n"))
+          end)
         end)
       end)
     end)
-  end)
+  end
+
+  if preset then
+    local known = vim.tbl_map(function(p)
+      return p.name
+    end, g.configure_presets(root))
+    if vim.tbl_contains(known, preset) then
+      return with_preset(preset)
+    end
+    if g.has_presets(root) then
+      notify("no configure preset '" .. preset .. "'", vim.log.levels.WARN)
+      return g.pick_preset(root, with_preset)
+    end
+    return with_preset(nil) -- no presets: cmake-tools' build type
+  end
+  g.ensure_preset(root, with_preset)
 end
 
 return M

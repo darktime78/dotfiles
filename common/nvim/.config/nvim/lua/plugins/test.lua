@@ -31,6 +31,10 @@ return {
           history_size = 3,
           -- search the project's own sources only: without this the build tree is scanned
           -- too and GoogleTest's own ~2500 tests (build/*/_deps) bury and break the summary
+          -- the top-level CMake project, also from root/sources/module1 (util/gtest.lua)
+          root = function(dir)
+            return require("util.gtest").test_root(dir)
+          end,
           filter_dir = function(name, rel_path, root)
             return require("util.gtest").filter_dir(name, rel_path, root)
           end,

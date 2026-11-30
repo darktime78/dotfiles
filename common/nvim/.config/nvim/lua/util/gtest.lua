@@ -51,7 +51,43 @@ function M.test_files(root)
   return files
 end
 
----Project root: the nearest directory with CMakeLists.txt that is not inside another one
+---Top-level CMake project of a directory: the outermost CMakeLists.txt above it, not
+---above the repository top (a .git directory; a submodule's .git file doesn't stop it).
+---Folders between may have no CMakeLists.txt (root/sources/module1 with add_subdirectory).
+---@param dir string
+---@return string?
+function M.root_dir(dir)
+  local found = vim.fs.find("CMakeLists.txt", { upward = true, path = dir })[1]
+  if not found then
+    return nil
+  end
+  local root = vim.fs.dirname(found)
+  local function repo_top(d)
+    local st = vim.uv.fs_stat(d .. "/.git")
+    return st and st.type == "directory"
+  end
+  while not repo_top(root) do
+    local up = vim.fs.dirname(root)
+    if up == root then
+      break
+    end
+    local hit = vim.fs.find(function(name, path)
+      return name == "CMakeLists.txt" or (name == ".git" and repo_top(path))
+    end, { upward = true, path = up })[1]
+    if not hit or vim.fs.basename(hit) ~= "CMakeLists.txt" then
+      -- no CMakeLists.txt up to the repository top: the current one is the project
+      if hit and vim.uv.fs_stat(vim.fs.dirname(hit) .. "/CMakeLists.txt") then
+        root = vim.fs.dirname(hit)
+      end
+      break
+    end
+    root = vim.fs.dirname(hit)
+  end
+  return vim.uv.fs_realpath(root) or root
+end
+
+---Top-level CMake project of a file (default: the current buffer; from the test summary,
+---a terminal, … the cwd)
 ---@param path string?
 ---@return string?
 function M.root(path)
@@ -59,7 +95,6 @@ function M.root(path)
   if path then
     dir = vim.fs.dirname(vim.fn.fnamemodify(path, ":p"))
   else
-    -- the current file; from the test summary, a terminal, … (no file): the cwd itself
     local name = vim.api.nvim_buf_get_name(0)
     if vim.bo.buftype == "" and name ~= "" then
       dir = vim.fs.dirname(vim.fn.fnamemodify(name, ":p"))
@@ -67,59 +102,267 @@ function M.root(path)
       dir = vim.uv.cwd()
     end
   end
-  local found = vim.fs.find("CMakeLists.txt", { upward = true, path = dir })[1]
-  if not found then
-    return nil
-  end
-  local root = vim.fs.dirname(found)
-  -- subdirectories have their own CMakeLists.txt: go up to the top-level project
-  while true do
-    local up = vim.fs.dirname(root)
-    if up == root then
-      break
-    end
-    local parent = vim.fs.find("CMakeLists.txt", { upward = true, path = up })[1]
-    if not parent then
-      break
-    end
-    root = vim.fs.dirname(parent)
-  end
-  return root
+  return M.root_dir(dir)
 end
 
----The configure preset to use: "debug" if CMakePresets.json has it, else nil (plain cmake)
-function M.preset(root)
-  local f = io.open(root .. "/CMakePresets.json")
+---neotest-gtest root: the top-level CMake project, else the usual markers
+function M.test_root(dir)
+  local r = M.root_dir(dir)
+  if r then
+    return r
+  end
+  local ok, lib = pcall(require, "neotest.lib")
+  return ok and lib.files.match_root_pattern("compile_commands.json", "compile_flags.txt", ".git")(dir) or nil
+end
+
+-- ---------------------------------------------------------------- presets ---------------
+
+local function read_json(path)
+  local f = io.open(path)
   if not f then
     return nil
   end
-  local ok, json = pcall(vim.json.decode, f:read("*a"))
+  local text = f:read("*a")
   f:close()
-  if not ok then
-    return nil
-  end
-  for _, p in ipairs(json.configurePresets or {}) do
-    if p.name == "debug" then
-      return "debug"
+  local ok, json = pcall(vim.json.decode, text)
+  return ok and type(json) == "table" and json or nil
+end
+
+---CMakePresets.json + CMakeUserPresets.json and the files they include
+local function preset_files(root)
+  local out, seen = {}, {}
+  local function add(path)
+    if seen[path] then
+      return
+    end
+    seen[path] = true
+    local json = read_json(path)
+    if not json then
+      return
+    end
+    out[#out + 1] = json
+    for _, inc in ipairs(json.include or {}) do
+      add(inc:sub(1, 1) == "/" and inc or vim.fs.normalize(vim.fs.dirname(path) .. "/" .. inc))
     end
   end
-  return nil
+  add(root .. "/CMakePresets.json")
+  add(root .. "/CMakeUserPresets.json")
+  return out
+end
+
+---@return table<string, table> by_name, table[] in file order
+local function all_presets(root, kind)
+  local by_name, order = {}, {}
+  for _, json in ipairs(preset_files(root)) do
+    for _, p in ipairs(json[kind] or {}) do
+      if type(p) == "table" and p.name and not by_name[p.name] then
+        by_name[p.name] = p
+        order[#order + 1] = p
+      end
+    end
+  end
+  return by_name, order
+end
+
+---A preset field, following "inherits"
+local function field(by_name, p, key, depth)
+  depth = depth or 0
+  if p[key] ~= nil or depth > 16 then
+    return p[key]
+  end
+  local inherits = type(p.inherits) == "string" and { p.inherits } or p.inherits or {}
+  for _, name in ipairs(inherits) do
+    if by_name[name] then
+      local v = field(by_name, by_name[name], key, depth + 1)
+      if v ~= nil then
+        return v
+      end
+    end
+  end
+end
+
+function M.has_presets(root)
+  return vim.uv.fs_stat(root .. "/CMakePresets.json") ~= nil or vim.uv.fs_stat(root .. "/CMakeUserPresets.json") ~= nil
+end
+
+---Configure presets one can pick (not hidden; `cmake --list-presets` decides when it can,
+---so "condition" is honoured too)
+---@return table[] presets ({ name, displayName, … })
+function M.configure_presets(root)
+  local _, order = all_presets(root, "configurePresets")
+  local visible = vim.tbl_filter(function(p)
+    return not p.hidden
+  end, order)
+  local ok, res = pcall(function()
+    return vim.system({ "cmake", "--list-presets=configure" }, { cwd = root, text = true }):wait(5000)
+  end)
+  if ok and res.code == 0 then
+    local listed = {}
+    for name in (res.stdout or ""):gmatch('\n%s+"([^"]+)"') do
+      listed[name] = true
+    end
+    if next(listed) then
+      visible = vim.tbl_filter(function(p)
+        return listed[p.name]
+      end, visible)
+    end
+  end
+  return visible
+end
+
+---binaryDir of a configure preset, expanded (nil if it has none or uses $env{…})
+function M.preset_binary_dir(root, name)
+  local by_name = all_presets(root, "configurePresets")
+  local p = by_name[name]
+  local dir = p and field(by_name, p, "binaryDir")
+  if type(dir) ~= "string" then
+    return nil
+  end
+  local vars = {
+    sourceDir = root,
+    presetName = name,
+    sourceDirName = vim.fs.basename(root),
+    sourceParentDir = vim.fs.dirname(root),
+  }
+  dir = dir:gsub("%${(%w+)}", function(v)
+    return vars[v]
+  end)
+  if dir:find("%$") then
+    return nil
+  end
+  if dir:sub(1, 1) ~= "/" then
+    dir = root .. "/" .. dir
+  end
+  return vim.fs.normalize(dir)
+end
+
+---The build preset that goes with a configure preset (same name first)
+function M.build_preset_for(root, conf)
+  local by_name, order = all_presets(root, "buildPresets")
+  local function fits(b)
+    return b and not b.hidden and field(by_name, b, "configurePreset") == conf
+  end
+  if fits(by_name[conf]) then
+    return conf
+  end
+  for _, b in ipairs(order) do
+    if fits(b) then
+      return b.name
+    end
+  end
+end
+
+local state_file = vim.fn.stdpath("state") .. "/cpp-presets.json"
+
+---Remember the configure preset chosen for a project (also used by <leader>tC, :CppInit)
+function M.remember_preset(root, name)
+  local state = read_json(state_file) or {}
+  if state[root] == name then
+    return
+  end
+  state[root] = name
+  local f = io.open(state_file, "w")
+  if f then
+    f:write(vim.json.encode(state))
+    f:close()
+  end
+end
+
+---cmake-tools' config when it manages this project (without loading the plugin)
+local function cmake_tools(root)
+  local cmake = package.loaded["cmake-tools"]
+  if type(cmake) == "table" and cmake.get_config then
+    local okc, cfg = pcall(cmake.get_config)
+    if okc and cfg and tostring(cfg.cwd) == root then
+      return cfg, cmake
+    end
+  end
+end
+
+---The configure preset in use: cmake-tools' one, the remembered one, "debug", or the only
+---one. nil: no presets, or one has to be picked (M.ensure_preset asks).
+function M.preset(root)
+  if not M.has_presets(root) then
+    return nil
+  end
+  local by_name, order = all_presets(root, "configurePresets")
+  local cfg = cmake_tools(root)
+  local state = read_json(state_file) or {}
+  for _, name in ipairs({ cfg and cfg.configure_preset or false, state[root] or false, "debug" }) do
+    if name and by_name[name] and not by_name[name].hidden then
+      return name
+    end
+  end
+  local visible = vim.tbl_filter(function(p)
+    return not p.hidden
+  end, order)
+  return #visible == 1 and visible[1].name or nil
+end
+
+---Use a configure preset for this project: remembered, and cmake-tools follows it
+function M.use_preset(root, name)
+  M.remember_preset(root, name)
+  local cfg = cmake_tools(root)
+  if cfg then
+    cfg.configure_preset = name
+    cfg.build_preset = M.build_preset_for(root, name) or cfg.build_preset
+  end
+end
+
+---Pick a configure preset from a list; on_pick(name) (not called when cancelled)
+function M.pick_preset(root, on_pick)
+  local list = M.configure_presets(root)
+  if #list == 0 then
+    return vim.notify("no configure presets in " .. root, vim.log.levels.WARN, { title = "CMake" })
+  end
+  vim.ui.select(list, {
+    prompt = "CMake configure preset for " .. vim.fs.basename(root),
+    format_item = function(p)
+      return p.displayName and (p.name .. "  –  " .. p.displayName) or p.name
+    end,
+  }, function(choice)
+    if choice then
+      M.use_preset(root, choice.name)
+      on_pick(choice.name)
+    end
+  end)
+end
+
+---cb(preset): the preset in use; asks when the project has presets but no "debug" one and
+---none was chosen yet. cb(nil) for projects without presets (plain cmake).
+function M.ensure_preset(root, cb)
+  if not M.has_presets(root) then
+    return cb(nil)
+  end
+  local p = M.preset(root)
+  if p then
+    return cb(p)
+  end
+  M.pick_preset(root, cb)
 end
 
 local preset = M.preset
 
----The build folder: cmake-tools' current one (its preset / build type) when it manages
----this project, else build/<preset> (build/debug)
+---The build folder: the preset's binaryDir; cmake-tools' folder for projects without
+---presets; else an existing build/Debug, build/debug, build, cmake-build-debug (build/debug)
 function M.build_dir(root)
-  local cmake = package.loaded["cmake-tools"] -- only if it is in use (don't load it here)
-  if type(cmake) == "table" and cmake.get_build_directory then
-    local cfg = cmake.get_config and cmake.get_config()
+  local p = preset(root)
+  if p then
+    return M.preset_binary_dir(root, p) or (root .. "/build/" .. p)
+  end
+  local cfg, cmake = cmake_tools(root)
+  if cfg and not M.has_presets(root) then
     local dir = tostring(cmake.get_build_directory() or "")
-    if cfg and tostring(cfg.cwd) == root and dir ~= "" and dir ~= "nil" then
+    if dir ~= "" and dir ~= "nil" then
       return dir
     end
   end
-  return root .. "/build/" .. (preset(root) or "debug")
+  for _, d in ipairs({ "build/Debug", "build/debug", "build", "cmake-build-debug" }) do
+    if vim.uv.fs_stat(root .. "/" .. d .. "/CMakeCache.txt") then
+      return root .. "/" .. d
+    end
+  end
+  return root .. "/build/debug"
 end
 local build_dir = M.build_dir
 
@@ -155,18 +398,22 @@ local function chain(root, steps, on_done)
   step(1)
 end
 
-local function configure_cmd(root)
-  local p = preset(root)
+---@param p string? configure preset (nil: plain cmake)
+local function configure_cmd(root, p)
   if p then
     return { "cmake", "--preset", p }
   end
-  return { "cmake", "-S", ".", "-B", build_dir(root), "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Debug", "-DCMAKE_EXPORT_COMPILE_COMMANDS=ON" }
+  local cmd = { "cmake", "-S", ".", "-B", build_dir(root), "-DCMAKE_BUILD_TYPE=Debug", "-DCMAKE_EXPORT_COMPILE_COMMANDS=ON" }
+  if vim.fn.executable("ninja") == 1 and not vim.uv.fs_stat(build_dir(root) .. "/CMakeCache.txt") then
+    vim.list_extend(cmd, { "-G", "Ninja" })
+  end
+  return cmd
 end
 
-local function build_cmd(root)
-  local p = preset(root)
-  if p then
-    return { "cmake", "--build", "--preset", p }
+local function build_cmd(root, p)
+  local b = p and M.build_preset_for(root, p)
+  if b then
+    return { "cmake", "--build", "--preset", b }
   end
   return { "cmake", "--build", build_dir(root) }
 end
@@ -218,15 +465,23 @@ function M.map_tests(tries)
   if not pcall(require, "neotest-gtest") then
     return
   end
-  -- neotest-gtest's own ctest mapping exists since 2026-10 (that version needs Neovim 0.12);
-  -- older versions get the same mapping from M.map_with_ctest below
-  local ok, ctest = pcall(require, "neotest-gtest.executables.ctest")
-  if not ok then
-    ctest = { configure_all = M.map_with_ctest }
-  end
+  -- our mapping (M.map_with_ctest), not neotest-gtest's :ConfigureGtestAll: that one only
+  -- looks for compile_commands.json next to the sources or in build/, so it misses preset
+  -- build folders and modules (root/sources/module1); it also needs neotest-gtest >= 2026-10
+  local ctest = { configure_all = M.map_with_ctest }
   -- neotest must have discovered the test files first: mapping only covers files that are
   -- in its positions tree, so wait until every test file of the project is there
   local nok, neotest = pcall(require, "neotest")
+  if nok and tries == 20 then
+    -- neotest discovers lazily (first summary / run): start it, or there is nothing to map
+    local oknio, nio = pcall(require, "nio")
+    if oknio and neotest.run and neotest.run.get_tree_from_args then
+      local dir = M.root() or vim.uv.cwd()
+      nio.run(function()
+        pcall(neotest.run.get_tree_from_args, { dir })
+      end)
+    end
+  end
   if nok and neotest.state and not M.discovered(neotest) then
     if tries > 0 then
       vim.defer_fn(function()
@@ -240,15 +495,36 @@ function M.map_tests(tries)
   ctest.configure_all()
 end
 
+---Run a command, stdout or nil. Inside a nio task it yields (vim.system():wait() can't
+---be used there), elsewhere it waits.
 local function run(cmd)
-  local okr, r = pcall(function()
-    return vim.system(cmd, { text = true }):wait(30000)
-  end)
-  return okr and r.code == 0 and r.stdout or nil
+  local co, is_main = coroutine.running()
+  local okr, r
+  if co and not is_main and package.loaded["nio"] then
+    local nio = package.loaded["nio"]
+    okr, r = pcall(nio.wrap(function(cb)
+      vim.system(cmd, { text = true }, cb)
+    end, 1))
+    nio.scheduler() -- back on the main loop for the Neovim API
+  else
+    okr, r = pcall(function()
+      return vim.system(cmd, { text = true }):wait(30000)
+    end)
+  end
+  return okr and r and r.code == 0 and r.stdout or nil
 end
 
----compile_commands.json for file: in a parent directory or its build/
+---compile_commands.json for file: the project's build first (a module may have an old
+---build of its own), then a parent directory or its build/
 local function find_db(file)
+  local root = M.root(file)
+  if root then
+    for _, c in ipairs({ build_dir(root) .. "/compile_commands.json", root .. "/compile_commands.json" }) do
+      if vim.uv.fs_stat(c) then
+        return c
+      end
+    end
+  end
   for dir in vim.fs.parents(file) do
     for _, c in ipairs({ dir .. "/compile_commands.json", dir .. "/build/compile_commands.json" }) do
       if vim.uv.fs_stat(c) then
@@ -268,8 +544,14 @@ local function ctest_exes(dir)
     for _, arg in ipairs(cmd) do
       local filter = arg:match("^%-%-gtest_filter=(.*)$")
       if filter and cmd[1] then
-        exes[cmd[1]] = exes[cmd[1]] or {}
-        exes[cmd[1]][filter] = true
+        local known = exes[cmd[1]] or {}
+        exes[cmd[1]] = known
+        known[filter] = true
+        -- TEST_P / TYPED_TEST runtime names: Prefix/Suite.Test/0, Suite/0.Test
+        local bare = (filter:gsub("/%d+$", "")) -- …/0 (TEST_P index)
+        bare = (bare:gsub("^([%w_]+)/%d+%.", "%1.")) -- Suite/0.Test (TYPED_TEST)
+        bare = (bare:gsub("^[%w_]+/", "")) -- Prefix/ (INSTANTIATE_TEST_SUITE_P)
+        known[bare] = true
       end
     end
   end
@@ -302,9 +584,16 @@ function M.resolve_executable(file, tests, cache)
   if not entry then
     return nil, "not in " .. db .. " (build first)"
   end
-  cache.ctest[entry.dir] = cache.ctest[entry.dir] or ctest_exes(entry.dir)
+  local exes = cache.ctest[entry.dir] or ctest_exes(entry.dir)
+  if next(exes) == nil then
+    -- tests registered elsewhere (add_test in another directory): ask the whole build
+    local top = vim.fs.dirname(vim.uv.fs_realpath(db) or db)
+    exes = cache.ctest[top] or ctest_exes(top)
+    cache.ctest[top] = exes
+  end
+  cache.ctest[entry.dir] = exes
   local best, best_hits = nil, -1
-  for exe, known in pairs(cache.ctest[entry.dir]) do
+  for exe, known in pairs(exes) do
     local hits = 0
     for _, t in ipairs(tests) do
       hits = hits + (known[t] and 1 or 0)
@@ -404,55 +693,98 @@ function M.setup_project()
   if not root then
     return vim.notify("not in a CMake project", vim.log.levels.WARN, { title = "CMake" })
   end
-  local steps = {}
-  if not configured(root) then
-    steps[#steps + 1] = { title = "Configure (" .. table.concat(configure_cmd(root), " ") .. ")", cmd = configure_cmd(root) }
-  end
-  steps[#steps + 1] = { title = "Build", cmd = build_cmd(root) }
-  local had_db = vim.uv.fs_stat(root .. "/compile_commands.json") ~= nil
-  chain(root, steps, function(ok)
-    if not ok then
-      return
+  M.ensure_preset(root, function(p)
+    local steps = {}
+    if not configured(root) then
+      local cmd = configure_cmd(root, p)
+      steps[#steps + 1] = { title = "Configure (" .. table.concat(cmd, " ") .. ")", cmd = cmd }
     end
-    link_compile_db(root)
-    if not had_db then
+    steps[#steps + 1] = { title = "Build", cmd = build_cmd(root, p) }
+    chain(root, steps, function(ok)
+      if not ok then
+        return
+      end
+      link_compile_db(root, true)
       restart_clangd()
-    end
-    M.map_tests()
+      M.map_tests()
+    end)
   end)
 end
 
----Autocommands: configure once on the first C/C++ file, map tests on test files
+local told = {}
+
+---Neovim's cwd follows the top-level CMake project of the file being edited, so cmake-tools
+---(it builds the cwd's project) and the test summary see the whole project, also from a
+---file in root/sources/module1. Only when the cwd is inside that project or not a CMake
+---project at all. Off: vim.g.cmake_auto_cd = false.
+local function follow_root(buf)
+  if vim.g.cmake_auto_cd == false or vim.bo[buf].buftype ~= "" then
+    return
+  end
+  local name = vim.api.nvim_buf_get_name(buf)
+  if name == "" or name:match("^%a+://") then
+    return
+  end
+  local root = M.root(name)
+  local cwd = vim.uv.cwd()
+  if not root or root == cwd then
+    return
+  end
+  local inside = vim.startswith(cwd, root .. "/")
+  local other_project = vim.uv.fs_stat(cwd .. "/CMakeLists.txt") ~= nil
+  if inside or not other_project then
+    vim.cmd.cd(vim.fn.fnameescape(root))
+    if not told[root] then
+      told[root] = true
+      vim.notify("cwd: " .. root .. " (top-level CMakeLists.txt)", vim.log.levels.INFO, { title = "CMake" })
+    end
+  end
+end
+
+---Autocommands: cwd = project root, configure once on the first C/C++ file, map tests
 function M.setup()
+  local group = vim.api.nvim_create_augroup("cmake_auto", { clear = true })
+  vim.api.nvim_create_autocmd("BufEnter", {
+    group = group,
+    pattern = { "*.cpp", "*.cc", "*.cxx", "*.c", "*.hpp", "*.h", "*.hh", "*.hxx", "*.ipp", "*.tpp", "CMakeLists.txt", "*.cmake" },
+    callback = function(ev)
+      follow_root(ev.buf)
+    end,
+  })
   vim.api.nvim_create_autocmd("BufReadPost", {
-    group = vim.api.nvim_create_augroup("cmake_auto", { clear = true }),
+    group = group,
     pattern = { "*.cpp", "*.cc", "*.cxx", "*.hpp", "*.h", "*.hh" },
     callback = function(ev)
       if vim.g.cmake_auto_configure == false or vim.fn.executable("cmake") == 0 then
         return
       end
-      local root = M.root(ev.file)
+      local root = M.root(vim.api.nvim_buf_get_name(ev.buf))
       if not root or done[root] then
         return
       end
       done[root] = true
-      if not configured(root) then
-        chain(root, { { title = "First configure of " .. vim.fs.basename(root), cmd = configure_cmd(root) } }, function(ok)
-          if ok then
+      vim.schedule(function()
+        M.ensure_preset(root, function(p)
+          if configured(root) then
             link_compile_db(root)
-            restart_clangd()
-            vim.notify("clangd uses the build flags now. Tests: <leader>tg builds and maps them", vim.log.levels.INFO, { title = "CMake" })
+            -- a built project: map its test files (quiet if nothing is built yet)
+            if vim.fn.executable("ctest") == 1 and vim.fn.glob(build_dir(root) .. "/**/CTestTestfile.cmake") ~= "" then
+              vim.defer_fn(function()
+                M.map_tests()
+              end, 2000)
+            end
+            return
           end
+          local cmd = configure_cmd(root, p)
+          chain(root, { { title = "First configure of " .. vim.fs.basename(root) .. (p and (" (" .. p .. ")") or ""), cmd = cmd } }, function(ok)
+            if ok then
+              link_compile_db(root, true)
+              restart_clangd()
+              vim.notify("clangd uses the build flags now. Tests: <leader>tg builds and maps them", vim.log.levels.INFO, { title = "CMake" })
+            end
+          end)
         end)
-      else
-        link_compile_db(root)
-        -- a built project: map its test files (quiet if nothing is built yet)
-        if vim.fn.executable("ctest") == 1 and vim.fn.glob(build_dir(root) .. "/**/CTestTestfile.cmake") ~= "" then
-          vim.defer_fn(function()
-            M.map_tests()
-          end, 2000)
-        end
-      end
+      end)
     end,
   })
 end

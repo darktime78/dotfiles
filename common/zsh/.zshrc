@@ -14,7 +14,8 @@ ZSH_CUSTOM=$HOME/.config/zsh
 ZSH_CACHE_DIR=$HOME/.cache/oh-my-zsh
 ZSH_THEME="bira_mode_mygit"
 DISABLE_AUTO_UPDATE="true"
-plugins=(zsh-syntax-highlighting)
+# git: gco <branch>, gcb <new>, gf fetch, gl pull, gp push, gsta stash, gstp pop, gstl list
+plugins=(git zsh-syntax-highlighting)
 [[ -d $ZSH_CUSTOM/plugins/zsh-autosuggestions ]] && plugins+=(zsh-autosuggestions)
 mkdir -p "$ZSH_CACHE_DIR" /tmp/mytmp
 
