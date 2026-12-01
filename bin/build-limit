@@ -22,6 +22,10 @@
 # rebuild, then cache hits). Not when the command sets a launcher itself; BUILD_CCACHE=0: off.
 #
 # Profile: BUILD_LOAD=low cmake --build … for one run, else ~/.config/build-load.
+#
+# Builds (cmake --build, ninja) are timed: at the end a summary of where the time went
+# (compile / link / other, slowest files, ccache hits); full report: build-times.
+# BUILD_TIMES=0: off.
 
 set -u
 conf="${XDG_CONFIG_HOME:-$HOME/.config}/build-load"
@@ -173,14 +177,56 @@ run_limited() {
       for a in "$@"; do case $a in -j* | --jobs*) has_j=1 ;; esac; done
       [ "$has_j" -eq 0 ] && set -- "-j$JOBS" "$@" ;;
   esac
+  # builds (cmake --build, ninja) are timed: build-times reads .ninja_log afterwards
+  times=$(dirname "$(readlink -f "$0" 2>/dev/null || echo "$0")")/build-times
+  timed=0
+  if [ "${BUILD_TIMES:-1}" != 0 ] && [ -x "$times" ]; then
+    case $(basename "$tool") in
+      ninja) timed=1 ;;
+      cmake) for a in "$@"; do [ "$a" = --build ] && timed=1; done ;;
+    esac
+  fi
+  if [ "$timed" -eq 0 ]; then
+    launch exec "$real" "$@"
+  fi
+  # where the Ninja logs can be: the build dir named on the command line, else below here
+  dirs=. prev=""
+  for a in "$@"; do
+    case $prev in --build | -C) case $a in -*) ;; *) dirs=$a ;; esac ;; esac
+    prev=$a
+  done
+  stamp=$(mktemp "${TMPDIR:-/tmp}/build-limit.XXXXXX")
+  start_ns=$(now_ns)
+  cc_before="$stamp.ccache"
+  command -v ccache >/dev/null 2>&1 && ccache --print-stats > "$cc_before" 2>/dev/null
+  launch "" "$real" "$@"
+  status=$?
+  wall_ms=$(( ($(now_ns) - start_ns) / 1000000 ))
+  logs=$(find "$dirs" -maxdepth 4 -name .ninja_log -newer "$stamp" -type f 2>/dev/null)
+  # shellcheck disable=SC2086
+  "$times" --record "$start_ns" "$wall_ms" "$JOBS" "$cc_before" $logs
+  rm -f "$stamp" "$cc_before"
+  exit "$status"
+}
+
+now_ns() {
+  t=$(date +%s%N 2>/dev/null)
+  case $t in *N | '') echo "$(date +%s)000000000" ;; *) echo "$t" ;; esac
+}
+
+# run the build with the profile's limits; $1 = "exec" to replace this shell
+launch() {
+  mode=$1; shift
   if have_scope && [ "$MEMH" -gt 0 ]; then
-    exec systemd-run --user --scope --quiet --collect \
+    set -- systemd-run --user --scope --quiet --collect \
       -p CPUWeight="$CPUW" -p IOWeight="$CPUW" \
       -p MemoryHigh="$MEMH%" -p MemoryMax="$MEMM%" \
-      -- nice -n "$NICE" "$real" "$@"
+      -- nice -n "$NICE" "$@"
+  elif [ "$NICE" -gt 0 ]; then
+    set -- nice -n "$NICE" "$@"
   fi
-  if [ "$NICE" -gt 0 ]; then exec nice -n "$NICE" "$real" "$@"; fi
-  exec "$real" "$@"
+  if [ "$mode" = exec ]; then exec "$@"; fi
+  "$@"
 }
 
 case $me in
@@ -189,7 +235,7 @@ case $me in
     case ${1:-} in
       --shims) make_shims ;;
       --load) shift; load_cli "$@" ;;
-      '' | -h | --help) sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//' ;;
+      '' | -h | --help) sed -n '2,28p' "$0" | sed 's/^# \{0,1\}//' ;;
       --) shift; run_limited "$@" ;;
       *) run_limited "$@" ;;
     esac ;;

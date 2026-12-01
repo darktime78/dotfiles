@@ -1,0 +1,168 @@
+#!/bin/sh
+# build-times: where a build's time went — compile vs link vs other, by target, the slowest
+# files, ccache hits. From Ninja's .ninja_log (start/end of every step).
+#
+#   build-times            the last build's report (newest build folder below here)
+#   build-times DIR        the last report of build folder DIR
+#   build-times -s [DIR]   only the short summary
+#
+# build-limit records it after every `cmake --build` / `ninja` (BUILD_TIMES=0: off) and prints
+# the summary at the end of the build; Neovim: <leader>mR, :BuildTimes. The report is kept in
+# <build folder>/.build-times.txt. Makefile builds: only the total time (no per-step log).
+#
+#   build-times --record START_NS WALL_MS JOBS CCACHE_BEFORE LOG...   (used by build-limit)
+
+set -u
+
+fmt_s() { awk -v ms="$1" 'BEGIN { s = ms / 1000; if (s >= 100) printf "%.0f s", s; else if (s >= 10) printf "%.1f s", s; else printf "%.2f s", s }'; }
+
+# ccache counters "hits misses" from `ccache --print-stats` output in $1 (file)
+ccache_counts() {
+  awk -F'\t' '$1 == "direct_cache_hit" || $1 == "preprocessed_cache_hit" { h += $2 } $1 == "cache_miss" { m += $2 } END { print h + 0, m + 0 }' "$1"
+}
+
+# report for one build folder: $1 log, $2 start ns, $3 wall ms, $4 jobs, $5 ccache text
+report() {
+  log=$1 start_ns=$2 wall_ms=$3 jobs=$4 cc=$5
+  dir=$(dirname "$log")
+  tmp=$(mktemp -d "${TMPDIR:-/tmp}/build-times.XXXXXX")
+  # steps of this build: output written after it started (survives log compaction);
+  # only the last entry per output; columns: start end type name target
+  absdir=$(cd "$dir" && pwd)
+  awk -F'\t' -v since="$start_ns" -v dir="$absdir" '
+    /^#/ { next }
+    $3 + 0 >= since + 0 {
+      out = $4
+      if (index(out, dir "/") == 1) out = substr(out, length(dir) + 2) # same step, absolute path
+      last[out] = $1 "\t" $2
+    }
+    END {
+      for (out in last) {
+        split(last[out], t, "\t")
+        type = "other"; name = out; target = ""
+        if (out ~ /\.(o|obj)$/) {
+          type = "compile"
+          if (match(out, /[^\/]+\.dir\//)) {
+            target = substr(out, RSTART, RLENGTH - 5)
+            name = substr(out, RSTART + RLENGTH); sub(/\.(o|obj)$/, "", name)
+          }
+        } else if (out ~ /\.(a|so|dylib|lib|exe|dll)(\.[0-9.]+)?$/ || (out !~ /\.[A-Za-z]+$/ && out !~ /\/$/)) {
+          type = "link"
+          n = split(out, p, "/"); name = p[n]; target = name
+          sub(/^lib/, "", target); sub(/\.(a|so|dylib|lib|exe|dll).*$/, "", target)
+        } else {
+          n = split(out, p, "/"); name = p[n]
+        }
+        print t[1] "\t" t[2] "\t" type "\t" name "\t" target
+      }
+    }' "$log" | sort -t"$(printf '\t')" -k1,1n > "$tmp/steps"
+
+  steps=$(wc -l < "$tmp/steps" | tr -d ' ')
+  if [ "$steps" -eq 0 ]; then rm -rf "$tmp"; return 1; fi
+
+  # per type: steps, busy (union of the intervals = wall time with at least one running), sum
+  awk -F'\t' '
+    { d = $2 - $1; n[$3]++; sum[$3] += d
+      if (!($3 in ce) || $1 > ce[$3]) { busy[$3] += ce[$3] - cs[$3]; cs[$3] = $1; ce[$3] = $2 }
+      else if ($2 > ce[$3]) ce[$3] = $2
+      if (!started || $1 < first) { first = $1; started = 1 } if ($2 > last) last = $2 }
+    END { for (t in n) { busy[t] += ce[t] - cs[t]; print t "\t" n[t] "\t" busy[t] "\t" sum[t] }
+          print "_span\t0\t" last - first "\t0" }' "$tmp/steps" > "$tmp/types"
+  span=$(awk -F'\t' '$1 == "_span" { print $3 }' "$tmp/types")
+
+  {
+    echo "Build times — $absdir — $(date '+%Y-%m-%d %H:%M')"
+    printf 'wall %s (ninja %s) · %s steps · %s jobs' "$(fmt_s "$wall_ms")" "$(fmt_s "$span")" "$steps" "$jobs"
+    [ -n "$cc" ] && printf ' · %s' "$cc"
+    echo; echo
+    printf '           steps   busy (wall)    CPU (sum)    avg\n'
+    for t in compile link other; do
+      awk -F'\t' -v t="$t" '$1 == t {
+        printf "%-9s %6d   %9.2f s   %8.2f s   %5.2f s\n", t, $2, $3 / 1000, $4 / 1000, $4 / $2 / 1000 }' "$tmp/types"
+    done
+    echo "  busy = time at least one step of the kind was running; CPU = all of them added up"
+    echo
+    echo "by target (compile + link, CPU)"
+    awk -F'\t' '$5 != "" { s[$5] += $2 - $1 } END { for (k in s) print s[k] "\t" k }' "$tmp/steps" |
+      sort -t"$(printf '\t')" -k1,1nr | head -n 12 |
+      awk -F'\t' 'NR == 1 { max = $1 } { w = max > 0 ? int($1 / max * 30 + 0.5) : 0; bar = ""; for (i = 0; i < w; i++) bar = bar "█"
+        printf "  %7.2f s  %-28s %s\n", $1 / 1000, $2, bar }'
+    echo
+    echo "slowest compiles"
+    awk -F'\t' '$3 == "compile" { printf "%d\t%s\t%s\n", $2 - $1, $4, $5 }' "$tmp/steps" | sort -k1,1nr | head -n 10 |
+      awk -F'\t' '{ printf "  %7.2f s  %s  (%s)\n", $1 / 1000, $2, $3 }'
+    echo
+    echo "links"
+    awk -F'\t' '$3 == "link" { printf "%d\t%s\n", $2 - $1, $4 }' "$tmp/steps" | sort -k1,1nr | head -n 10 |
+      awk -F'\t' '{ printf "  %7.2f s  %s\n", $1 / 1000, $2 }'
+    if grep -q "	other	" "$tmp/steps"; then
+      echo
+      echo "other steps (code generation, test discovery, …)"
+      awk -F'\t' '$3 == "other" { printf "%d\t%s\n", $2 - $1, $4 }' "$tmp/steps" | sort -k1,1nr | head -n 5 |
+        awk -F'\t' '{ printf "  %7.2f s  %s\n", $1 / 1000, $2 }'
+    fi
+    echo
+    # GoogleTest compiled in this build folder: say what avoids it
+    awk -F'\t' '$3 == "compile" { all += $2 - $1; if ($5 ~ /^g(test|mock)(_main)?$/) gt += $2 - $1 }
+      END { if (all > 0 && gt / all > 0.25)
+        printf "GoogleTest itself took %.0f %% of the compile time: with the gtest package installed\n(pacman -S gtest) project-template uses it and skips this; ccache helps after a clean.\n\n", gt / all * 100 }' "$tmp/steps"
+    echo "Tips: a slow file is usually its headers or templates (clang: -ftime-trace shows"
+    echo "which); a long link: mold; many misses after a clean: is ccache installed?"
+  } > "$dir/.build-times.txt"
+  rm -rf "$tmp"
+  return 0
+}
+
+# the short summary: the first lines and the three slowest compiles
+summary() {
+  awk '
+    NR <= 2 { print; next }
+    /^ +steps/ || /^(compile|link|other) +[0-9]/ { print; next }
+    /^slowest compiles/ { s = 1; print; next }
+    s && /^  / && c < 3 { print; c++; next }
+    s && !/^  / { s = 0 }' "$1"
+  echo "full report: build-times · Neovim <leader>mR"
+}
+
+newest_report() {
+  dir=${1:-.}
+  if [ -f "$dir/.build-times.txt" ]; then echo "$dir/.build-times.txt"; return; fi
+  # newest below dir (build/debug, out/dev, …)
+  find "$dir" -maxdepth 4 -name .build-times.txt -type f 2>/dev/null | while read -r f; do
+    printf '%s\t%s\n' "$(date -r "$f" +%s 2>/dev/null || stat -c %Y "$f")" "$f"
+  done | sort -k1,1nr | head -n 1 | cut -f2
+}
+
+case ${1:-} in
+  --record)
+    shift
+    start_ns=$1 wall_ms=$2 jobs=$3 cc_before=$4; shift 4
+    cc=""
+    if [ -s "$cc_before" ] && command -v ccache >/dev/null 2>&1; then
+      ccache --print-stats > "$cc_before.after" 2>/dev/null
+      set -- "$@" # keep the logs
+      b=$(ccache_counts "$cc_before") a=$(ccache_counts "$cc_before.after")
+      cc=$(echo "$b $a" | awk '{ h = $3 - $1; m = $4 - $2
+        if (h + m > 0) printf "ccache %d hits / %d misses", h, m
+        else printf "ccache not used by this build folder (configure it once more: cmake <build dir>)" }')
+      rm -f "$cc_before.after"
+    fi
+    shown=0
+    for log in "$@"; do
+      if report "$log" "$start_ns" "$wall_ms" "$jobs" "$cc"; then
+        [ "$shown" -eq 0 ] && { echo; summary "$(dirname "$log")/.build-times.txt"; } >&2
+        shown=1
+      fi
+    done
+    [ "$shown" -eq 0 ] && [ "$wall_ms" -gt 2000 ] && echo "build: $(fmt_s "$wall_ms") (no Ninja log: no breakdown)" >&2
+    exit 0 ;;
+  -h | --help) sed -n '2,16p' "$0" | sed 's/^# \{0,1\}//' ;;
+  -s)
+    f=$(newest_report "${2:-.}")
+    [ -n "$f" ] || { echo "no build report below ${2:-.} (build once with cmake --build / ninja)" >&2; exit 1; }
+    summary "$f" ;;
+  *)
+    f=$(newest_report "${1:-.}")
+    [ -n "$f" ] || { echo "no build report below ${1:-.} (build once with cmake --build / ninja)" >&2; exit 1; }
+    cat "$f" ;;
+esac

@@ -441,6 +441,24 @@ limit only the build is killed. On macOS (or without systemd) jobs + nice.
 
 Takes effect from the next build (stored in `~/.config/build-load`). An explicit `-j` wins.
 
+**Where the build time goes:** every `cmake --build` / `ninja` ends with a summary from
+Ninja's log, and `build-times` (terminal) or `<leader>mR` / `:BuildTimes` shows the full
+report of the last build:
+
+```
+wall 13.3 s (ninja 13.3 s) · 17 steps · 1 jobs · ccache 0 hits / 8 misses
+           steps   busy (wall)    CPU (sum)    avg
+compile        8       12.92 s      12.92 s    1.61 s
+link           7        0.38 s       0.38 s    0.05 s
+by target:  gtest 5.18 s ███████…   gmock 2.22 s   unit_tests 2.18 s …
+slowest compiles:  5.12 s src/gtest-all.cc (gtest) …    links:  0.10 s unit_tests …
+GoogleTest itself took 74 % of the compile time: with the gtest package installed …
+```
+
+busy = wall time while at least one step of that kind ran (what you wait for); CPU = all
+steps added up (what parallel jobs share). Kept in `<build folder>/.build-times.txt`;
+`BUILD_TIMES=0` turns it off. Makefile builds: total time only.
+
 **ccache** (compile cache): every CMake configure gets `-DCMAKE_{C,CXX}_COMPILER_LAUNCHER=ccache`
 through build-limit, so build folders made before ccache use it too (one full build, then
 hits). A clean rebuild of the template: 10.2 s → 0.4 s. Settings in

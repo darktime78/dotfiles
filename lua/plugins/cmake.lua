@@ -4,6 +4,9 @@ return {
     "Civitasv/cmake-tools.nvim",
     init = function()
       require("util.buildenv").setup() -- build load limits, ccache, mold for every build
+      vim.api.nvim_create_user_command("BuildTimes", function()
+        require("util.buildenv").times()
+      end, { desc = "Last build: where the time went" })
       vim.api.nvim_create_user_command("BuildLoad", function(o)
         require("util.buildenv").command(o.fargs)
       end, {
@@ -55,6 +58,7 @@ return {
       cmake_virtual_text_support = true,
     },
     keys = {
+      { "<leader>mR", function() require("util.buildenv").times() end, desc = "Build times report (compile / link / slowest)" },
       { "<leader>mC", function() require("util.buildenv").ccache() end, desc = "ccache: statistics / reset / empty" },
       { "<leader>mL", "<cmd>BuildLoad<cr>", desc = "Build load (low … max: jobs, CPU, memory)" },
       { "<leader>mi", "<cmd>CppInit<cr>", desc = "Init project (configure, build, clangd, tests)" },
