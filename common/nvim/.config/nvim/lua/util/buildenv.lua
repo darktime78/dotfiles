@@ -87,6 +87,39 @@ function M.ccache()
   end)
 end
 
+---<leader>mR / :BuildTimes: the last build's time report (compile / link / other, by target,
+---slowest files, ccache) in a split; q closes it
+function M.times()
+  local times = bin .. "/build-times"
+  if vim.fn.executable(times) == 0 then
+    return vim.notify("no " .. times, vim.log.levels.ERROR, { title = "Build times" })
+  end
+  local g = require("util.gtest")
+  local root = g.root()
+  local dir = root and g.build_dir(root) or nil
+  local args = { times }
+  if dir and vim.uv.fs_stat(dir .. "/.build-times.txt") then
+    args[2] = dir
+  elseif root then
+    args[2] = root
+  end
+  local r = vim.system(args, { text = true }):wait()
+  if r.code ~= 0 then
+    return vim.notify(vim.trim(r.stderr or "no report"), vim.log.levels.WARN, { title = "Build times" })
+  end
+  vim.cmd("botright new")
+  local buf = vim.api.nvim_get_current_buf()
+  vim.api.nvim_buf_set_lines(buf, 0, -1, false, vim.split(vim.trim(r.stdout), "\n"))
+  vim.bo[buf].buftype, vim.bo[buf].bufhidden, vim.bo[buf].modifiable = "nofile", "wipe", false
+  vim.bo[buf].filetype = "buildtimes"
+  vim.api.nvim_win_set_height(0, math.min(vim.api.nvim_buf_line_count(buf) + 1, math.floor(vim.o.lines * 0.6)))
+  vim.keymap.set("n", "q", "<cmd>close<cr>", { buffer = buf, nowait = true })
+  -- headings and times stand out
+  vim.fn.matchadd("Title", [[\v^(Build times.*|by target.*|slowest compiles|links|other steps.*)$]])
+  vim.fn.matchadd("Number", [[\v\d+\.\d+ s]])
+  vim.fn.matchadd("WarningMsg", [[\v^GoogleTest itself.*]])
+end
+
 ---build-load with args; the result as a notification
 local function build_load(args)
   if vim.fn.executable(bin .. "/build-load") == 0 then
