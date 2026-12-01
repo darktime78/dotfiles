@@ -415,6 +415,39 @@ On save: `.c/.cpp/.h/.hpp` → clang-format (nearest `.clang-format`, else Googl
 `<leader>uf`. The template also has `format` / `format-check` CMake targets and a `Makefile` with
 `make format` for CI or for `<leader>mF`.
 
+## Builds that don't freeze the system (adjustable load)
+
+`cmake --build`, `ninja`, `make` and `ctest` (terminal, cmake-tools, `<leader>tg`, `<leader>tC`,
+`:CppInit`) go through `bin/build-limit`: its shims are first in PATH (`~/.zshrc`,
+`lua/util/buildenv.lua`). Each build runs with the current **load profile**:
+
+| Profile | Jobs | Priority | Memory (Linux, soft / hard) | For |
+|---|---|---|---|---|
+| `low` | ¼ of the threads | nice 19, CPU weight 10 | 40 % / 55 % | working while it builds |
+| `medium` (default) | ½ | nice 10, CPU weight 30 | 60 % / 75 % | everyday |
+| `high` | all but one | nice 5, CPU weight 60 | 75 % / 85 % | faster, still usable |
+| `max` | all | none | no limit | when you are away |
+
+Jobs are also capped at one per 1.5 GB of the profile's memory. On Linux with a systemd
+user session the build gets its own cgroup (`systemd-run --user --scope`): above the soft
+limit it is slowed down and reclaimed instead of the whole system swapping, at the hard
+limit only the build is killed. On macOS (or without systemd) jobs + nice.
+
+| Change it | |
+|---|---|
+| `<leader>mL` / `:BuildLoad` | list of profiles; `:BuildLoad low`, `:BuildLoad jobs 6`, `:BuildLoad auto` |
+| `build-load` (terminal) | show; `build-load high`, `build-load jobs 6`, `build-load jobs auto` |
+| `BUILD_LOAD=low cmake --build build` | one build only (`BUILD_LOAD=off`: no limits) |
+
+Takes effect from the next build (stored in `~/.config/build-load`). An explicit `-j` wins.
+
+Also: `ccache` as compiler launcher and `mold` (or lld) as linker when installed; the
+project-template uses the installed GoogleTest (`gtest`) instead of compiling it in every
+build folder, and links at most 2 at once; clangd indexes at low priority with half the
+threads and keeps preambles on disk. Packages: `pacman -S ccache mold gtest` (install.sh
+installs them). Launchers and LDFLAGS are read when a build folder is first configured:
+`rm -rf build out` once. `ccache -s` shows the hit rate.
+
 ## Notes
 
 * cmake-tools works on the current directory: opening a file of a CMake project moves the cwd

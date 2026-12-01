@@ -13,12 +13,14 @@ return {
           cmd = {
             "clangd",
             "--background-index",
+            "--background-index-priority=low", -- indexing yields to builds and typing
+            "-j=" .. math.max(1, math.floor(vim.uv.available_parallelism() / 2)),
             "--clang-tidy",
             "--header-insertion=iwyu",
             "--completion-style=detailed",
             "--function-arg-placeholders",
             "--fallback-style=Google",
-            "--pch-storage=memory",
+            "--pch-storage=disk", -- preambles on disk, not in RAM (much less memory)
           },
         },
       },
