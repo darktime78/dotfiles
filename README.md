@@ -26,7 +26,7 @@ A LazyVim-based config like [craftzdog/dotfiles-public](https://github.com/craft
 ├── init.lua
 ├── lua/config/{lazy,options,keymaps,autocmds}.lua
 ├── lua/plugins/{colorscheme,coding,editor,ui,cpp,cmake,dap,test,coverage,formatting,snippets,perf,git,opencode,localai}.lua
-├── lua/util/{run,target,gdb_dashboard,gtest,project,coverage,missing_tests,perf,ai_context,discipline,localai}.lua
+├── lua/util/{run,target,gdb_dashboard,gtest,project,coverage,missing_tests,perf,ai_context,discipline,localai,aimodels,buildenv,git}.lua
 ├── luasnippets/cpp.lua
 └── extras/gdbinit.d/init          -> copy to ~/.gdbinit.d/init
 project-template/                   -> sample CMake + GTest project to try everything
@@ -330,6 +330,28 @@ arch-local-ai sets up llama.cpp, the models and OpenCode on Arch Linux. With it 
   started first if it is down. Tab in OpenCode switches to the `chat` agent (Qwen3.5-9B).
 - **Controls:** `<leader>a…` or `:LocalAI start|stop|status|logs|bench|chat`. The status line
   shows `󰚩 fim● qwen●` (green: both up, yellow: one, grey: none).
+
+### Other models: search, pick, add your own (`<leader>am`, `:AIModels`)
+
+`<leader>am` asks every endpoint for its models and lists them in a searchable picker
+(preview: endpoint, context size, key, OpenCode name; `C` = used for chat, `F` = autocomplete):
+
+| Found | How |
+|---|---|
+| Local Qwen router + autocomplete server (arch-local-ai) | always (when running) |
+| Ollama `:11434`, LM Studio `:1234`, vLLM / other OpenAI-compatible `:8000` | when running |
+| OpenAI, Anthropic, OpenRouter, Groq, Mistral, DeepSeek, Gemini | when the key is set: `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `OPENROUTER_API_KEY`, `GROQ_API_KEY`, `MISTRAL_API_KEY`, `DEEPSEEK_API_KEY`, `GEMINI_API_KEY` (e.g. in `~/.zshrc.local`) |
+| Your own endpoints | `+ Add an endpoint`: name, base URL (`…/v1`), key as an env variable name or the key itself (kept in `~/.local/share/nvim/ai/keys/`, mode 600); `Ctrl-X` in the list removes one |
+
+Picking a model asks what for: **chat** (`<leader>ae` edits and OpenCode), **autocomplete**
+(llama.cpp servers, which have `/infill`), or both. `✎ Type a model name` takes a model the
+list doesn't show; `↺ Back to the local Qwen servers` (or `:AIModels reset`) undoes it all.
+llama.vim switches at once; the status line shows the picked models (`󰚩 coder● gpt-5●`,
+cloud endpoints aren't probed). OpenCode gets `~/.local/share/nvim/ai/opencode.json`
+(`model` + providers for local / your endpoints; clouds use OpenCode's own providers and
+keys) through `OPENCODE_CONFIG`, in Neovim and in zsh — only after a chat model is picked,
+so until then OpenCode keeps its own settings. A running OpenCode keeps its model until
+restarted (or `/models` in it). Project `opencode.json` files still win.
 
 Local models read prompts slowly, so `vim.g.ai_context_max_chars = 8000` caps `@diff`, `@branch`
 and `@uncovered` (raise it if you point OpenCode at a cloud model).

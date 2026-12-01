@@ -68,24 +68,46 @@ local function probe(host, port, cb)
   end
 end
 
+-- what is probed and shown: the models picked in <leader>am (util/aimodels), by default the
+-- local Qwen servers; a cloud endpoint is not probed
+M.labels = { fim = "fim", router = "qwen" }
+
+local function targets()
+  local ok, t = pcall(function()
+    return require("util.aimodels").targets()
+  end)
+  if ok then
+    return t.fim, t.chat
+  end
+  return { label = "fim", host = M.fim_host, port = M.fim_port }, { label = "qwen", host = M.router_host, port = M.router_port }
+end
+
 function M.refresh(cb)
+  local fim, chat = targets()
+  M.labels = { fim = fim.label, router = chat.label }
   local pending = 2
-  local function one(key, host, port)
-    probe(host, port, function(up)
-      M.state[key] = up
-      pending = pending - 1
-      if pending == 0 then
-        vim.schedule(function()
-          pcall(vim.cmd.redrawstatus)
-          if cb then
-            cb(M.state)
-          end
-        end)
-      end
+  local function settle(key, up)
+    M.state[key] = up
+    pending = pending - 1
+    if pending == 0 then
+      vim.schedule(function()
+        pcall(vim.cmd.redrawstatus)
+        if cb then
+          cb(M.state)
+        end
+      end)
+    end
+  end
+  local function one(key, t)
+    if not t.port then
+      return settle(key, true) -- cloud endpoint
+    end
+    probe(t.host, t.port, function(up)
+      settle(key, up)
     end)
   end
-  one("fim", M.fim_host, M.fim_port)
-  one("router", M.router_host, M.router_port)
+  one("fim", fim)
+  one("router", chat)
 end
 
 function M.start_polling(ms)
@@ -98,9 +120,10 @@ function M.start_polling(ms)
   end)
 end
 
--- statusline: 󰚩 fim● qwen●  green = both up, yellow = one, grey = none
+-- statusline: 󰚩 fim● qwen●  (or the picked models' names) green = both up, yellow = one,
+-- grey = none
 function M.statusline()
-  return ("󰚩 fim%s qwen%s"):format(M.state.fim and "●" or "○", M.state.router and "●" or "○")
+  return ("󰚩 %s%s %s%s"):format(M.labels.fim, M.state.fim and "●" or "○", M.labels.router, M.state.router and "●" or "○")
 end
 
 function M.statusline_color()
@@ -153,6 +176,13 @@ end
 
 -- OpenCode needs the router: start the servers when it is down
 function M.ensure_router()
+  -- only when chat runs on the local Qwen router (another model picked: nothing to start)
+  local ok, c = pcall(function()
+    return require("util.aimodels").current()
+  end)
+  if ok and c.chat.p.id ~= "localai" then
+    return
+  end
   M.refresh(function(state)
     if not state.router then
       vim.notify("Router is down, starting the local servers…", vim.log.levels.INFO, { title = "LocalAI" })
