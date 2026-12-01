@@ -3,6 +3,16 @@ return {
   {
     "Civitasv/cmake-tools.nvim",
     init = function()
+      require("util.buildenv").setup() -- build load limits, ccache, mold for every build
+      vim.api.nvim_create_user_command("BuildLoad", function(o)
+        require("util.buildenv").command(o.fargs)
+      end, {
+        nargs = "*",
+        desc = "Build load: low | medium | high | max | jobs N | auto",
+        complete = function()
+          return { "low", "medium", "high", "max", "jobs", "auto" }
+        end,
+      })
       -- :CppInit [preset]: make a project ready for clangd, CMake, tests (util/project.lua)
       vim.api.nvim_create_user_command("CppInit", function(o)
         require("util.project").init(o.args)
@@ -45,6 +55,7 @@ return {
       cmake_virtual_text_support = true,
     },
     keys = {
+      { "<leader>mL", "<cmd>BuildLoad<cr>", desc = "Build load (low … max: jobs, CPU, memory)" },
       { "<leader>mi", "<cmd>CppInit<cr>", desc = "Init project (configure, build, clangd, tests)" },
       { "<leader>mg", "<cmd>CMakeGenerate<cr>", desc = "Generate (configure)" },
       { "<leader>mb", "<cmd>CMakeBuild<cr>", desc = "Build" },

@@ -1,0 +1,168 @@
+#!/bin/sh
+# build-limit: run builds with an adjustable load, so a build never freezes the desktop.
+#
+#   build-limit CMD [ARGS]   run CMD with the current load profile
+#   build-limit --shims      create the shims dir (cmake ctest ninja make -> build-limit),
+#                            print it; put it first in PATH (zsh and Neovim do)
+#   build-load …             show / change the profile (low, medium, high, max; jobs N)
+#
+# Through the shims a plain `cmake --build`, `ninja`, `make`, `ctest` (terminal, cmake-tools,
+# <leader>tg / <leader>tC) runs with:
+#   jobs           CMAKE_BUILD_PARALLEL_LEVEL, or -j for ninja/make (unless -j is given),
+#                  also capped at one job per 1.5 GB of the profile's memory
+#   priority       nice
+#   Linux+systemd  its own cgroup (systemd-run --user --scope): CPUWeight, IOWeight,
+#                  MemoryHigh (above it the build is slowed down and reclaimed, instead of
+#                  the whole system swapping) and MemoryMax (only the build is killed)
+#   macOS / no systemd user manager: jobs + nice
+# cmake configure / --version / -E … run unlimited (light, and called often).
+#
+# Profile: BUILD_LOAD=low cmake --build … for one run, else ~/.config/build-load.
+
+set -u
+conf="${XDG_CONFIG_HOME:-$HOME/.config}/build-load"
+shims="${XDG_DATA_HOME:-$HOME/.local/share}/build-limit/shims"
+me=$(basename "$0")
+
+threads() { nproc 2>/dev/null || sysctl -n hw.logicalcpu 2>/dev/null || echo 2; }
+mem_mb() {
+  if [ -r /proc/meminfo ]; then awk '/^MemTotal/ {print int($2 / 1024)}' /proc/meminfo
+  else echo $(( $(sysctl -n hw.memsize 2>/dev/null || echo 8589934592) / 1048576 )); fi
+}
+conf_get() { [ -r "$conf" ] && sed -n "s/^$1=//p" "$conf" | tail -n 1; }
+
+# profile -> JOBS NICE CPU_WEIGHT MEM_HIGH% MEM_MAX%   (jobs in quarters of the threads)
+load_profile() {
+  PROFILE=${BUILD_LOAD:-$(conf_get profile)}
+  PROFILE=${PROFILE:-medium}
+  t=$(threads)
+  case $PROFILE in
+    low)    JOBS=$(( t / 4 ));     NICE=19; CPUW=10;  MEMH=40; MEMM=55 ;;
+    high)   JOBS=$(( t - 1 ));     NICE=5;  CPUW=60;  MEMH=75; MEMM=85 ;;
+    max)    JOBS=$t;               NICE=0;  CPUW=100; MEMH=0;  MEMM=0 ;;
+    *)      PROFILE=medium
+            JOBS=$(( t / 2 ));     NICE=10; CPUW=30;  MEMH=60; MEMM=75 ;;
+  esac
+  # memory: one job per 1.5 GB of what the profile may use
+  share=${MEMH}; [ "$share" -eq 0 ] && share=90
+  by_mem=$(( $(mem_mb) * share / 100 / 1536 ))
+  [ "$JOBS" -gt "$by_mem" ] && JOBS=$by_mem
+  [ "$JOBS" -lt 1 ] && JOBS=1
+  fixed=${BUILD_JOBS:-$(conf_get jobs)}
+  case $fixed in ''|auto) ;; *[!0-9]*) ;; *) JOBS=$fixed ;; esac
+}
+
+have_scope() {
+  [ "$(uname -s)" = Linux ] && command -v systemd-run >/dev/null 2>&1 &&
+    systemctl --user show-environment >/dev/null 2>&1
+}
+
+describe() {
+  load_profile
+  how="nice $NICE"
+  if have_scope && [ "$MEMH" -gt 0 ]; then
+    how="$how, CPU weight $CPUW, memory $MEMH% (soft) / $MEMM% (hard) of $(( $(mem_mb) / 1024 )) GB"
+  elif have_scope; then how="$how, no cgroup limits"
+  else how="$how (no systemd user session: no CPU/memory limits)"; fi
+  echo "build load: $PROFILE — $JOBS of $(threads) jobs, $how"
+}
+
+load_cli() {
+  case ${1:-} in
+    '' | status) describe ;;
+    low | medium | high | max)
+      mkdir -p "$(dirname "$conf")"
+      j=$(conf_get jobs)
+      { echo "profile=$1"; [ -n "$j" ] && echo "jobs=$j"; } > "$conf"
+      BUILD_LOAD= describe ;;
+    jobs)
+      case ${2:-} in
+        auto | '') p=$(conf_get profile); echo "profile=${p:-medium}" > "$conf" ;;
+        *[!0-9]* ) echo "build-load jobs N|auto" >&2; exit 2 ;;
+        *) p=$(conf_get profile); mkdir -p "$(dirname "$conf")"; printf 'profile=%s\njobs=%s\n' "${p:-medium}" "$2" > "$conf" ;;
+      esac
+      BUILD_LOAD= BUILD_JOBS= describe ;;
+    -h | --help | help)
+      cat <<'EOF'
+build-load                 show the profile
+build-load low|medium|high|max
+    low     a quarter of the threads, nice 19, memory 40 % soft / 55 % hard
+    medium  half the threads, nice 10, memory 60 % / 75 %   (default)
+    high    all threads but one, nice 5, memory 75 % / 85 %
+    max     every thread, no limits
+build-load jobs N|auto     fixed number of jobs (any profile) / back to the profile's
+One build only: BUILD_LOAD=low cmake --build build
+EOF
+      ;;
+    *) echo "unknown: $1 (build-load --help)" >&2; exit 2 ;;
+  esac
+}
+
+make_shims() {
+  mkdir -p "$shims"
+  target=$(command -v build-limit 2>/dev/null || echo "$0")
+  case $target in /*) ;; *) target="$(cd "$(dirname "$target")" && pwd)/$(basename "$target")" ;; esac
+  for tool in cmake ctest ninja make; do
+    ln -sfn "$target" "$shims/$tool"
+  done
+  echo "$shims"
+}
+
+# the real tool: first in PATH that is not a shim
+real_tool() {
+  old_ifs=$IFS; IFS=:
+  for d in $PATH; do
+    [ "$d" = "$shims" ] && continue
+    if [ -x "$d/$1" ] && [ ! -d "$d/$1" ]; then IFS=$old_ifs; echo "$d/$1"; return 0; fi
+  done
+  IFS=$old_ifs; return 1
+}
+
+path_without_shims() {
+  printf '%s' "$PATH" | tr ':' '\n' | grep -vxF "$shims" | paste -sd: -
+}
+
+run_limited() {
+  tool=$1; shift
+  real=$(real_tool "$tool") || { echo "build-limit: $tool not found" >&2; exit 127; }
+  # nested (cmake -> ninja) or turned off: as it is
+  if [ -n "${BUILD_LIMIT_ACTIVE:-}" ] || [ "${BUILD_LOAD:-}" = off ]; then exec "$real" "$@"; fi
+  heavy=1
+  case $(basename "$tool") in
+    cmake)
+      heavy=0
+      for a in "$@"; do case $a in --build | --workflow) heavy=1 ;; esac; done ;;
+  esac
+  [ "$heavy" -eq 0 ] && exec "$real" "$@"
+  load_profile
+  export BUILD_LIMIT_ACTIVE=1
+  PATH=$(path_without_shims); export PATH
+  export CMAKE_BUILD_PARALLEL_LEVEL="$JOBS"
+  case $(basename "$tool") in
+    ninja | make)
+      has_j=0
+      for a in "$@"; do case $a in -j* | --jobs*) has_j=1 ;; esac; done
+      [ "$has_j" -eq 0 ] && set -- "-j$JOBS" "$@" ;;
+  esac
+  if have_scope && [ "$MEMH" -gt 0 ]; then
+    exec systemd-run --user --scope --quiet --collect \
+      -p CPUWeight="$CPUW" -p IOWeight="$CPUW" \
+      -p MemoryHigh="$MEMH%" -p MemoryMax="$MEMM%" \
+      -- nice -n "$NICE" "$real" "$@"
+  fi
+  if [ "$NICE" -gt 0 ]; then exec nice -n "$NICE" "$real" "$@"; fi
+  exec "$real" "$@"
+}
+
+case $me in
+  build-load) load_cli "$@" ;;
+  build-limit)
+    case ${1:-} in
+      --shims) make_shims ;;
+      --load) shift; load_cli "$@" ;;
+      '' | -h | --help) sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//' ;;
+      --) shift; run_limited "$@" ;;
+      *) run_limited "$@" ;;
+    esac ;;
+  *) run_limited "$me" "$@" ;;
+esac

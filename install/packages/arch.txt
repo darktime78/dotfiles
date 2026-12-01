@@ -15,6 +15,13 @@ fd
 fzf
 go
 clang
+# C/C++ builds: ccache (compile cache), mold (fast linker), gtest (no GoogleTest build per project)
+cmake
+ninja
+ccache
+mold
+gtest
+gcovr
 socat
 aria2
 yt-dlp

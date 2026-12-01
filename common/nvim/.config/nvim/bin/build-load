@@ -1,0 +1,3 @@
+#!/bin/sh
+# build-load: show / change the build load profile (see build-limit)
+exec "$(dirname "$0")/build-limit" --load "$@"

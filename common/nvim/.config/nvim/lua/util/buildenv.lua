@@ -1,0 +1,117 @@
+-- Builds that don't freeze the system, with an adjustable load (bin/build-limit):
+--   * the shims dir (cmake ctest ninja make -> build-limit) goes first in Neovim's PATH,
+--     so cmake-tools, <leader>tg, <leader>tC and :CppInit builds run with the load profile
+--     (jobs, nice, and on Linux a systemd scope with CPU and memory limits)
+--   * :BuildLoad [low|medium|high|max|jobs N|auto] / <leader>mL switch it; the terminal's
+--     `build-load` is the same setting (~/.config/build-load), it applies from the next build
+--   * ccache as compiler launcher and mold (or lld) as linker when installed
+-- Launchers and LDFLAGS are read when a build folder is first configured: rm -rf it once.
+local M = {}
+
+local bin = vim.fn.stdpath("config") .. "/bin"
+local shims = (vim.env.XDG_DATA_HOME or (vim.env.HOME .. "/.local/share")) .. "/build-limit/shims"
+
+local function prepend_path(dir)
+  local path = vim.env.PATH or ""
+  if not vim.tbl_contains(vim.split(path, ":", { plain = true }), dir) then
+    vim.env.PATH = dir .. ":" .. path
+  end
+end
+
+---Create the shims (symlinks to bin/build-limit); false where that can't work (Windows)
+local function ensure_shims()
+  local limiter = bin .. "/build-limit"
+  if vim.fn.has("win32") == 1 or vim.fn.executable(limiter) == 0 then
+    return false
+  end
+  vim.fn.mkdir(shims, "p")
+  for _, tool in ipairs({ "cmake", "ctest", "ninja", "make" }) do
+    local link = shims .. "/" .. tool
+    if vim.uv.fs_readlink(link) ~= limiter then
+      os.remove(link)
+      vim.uv.fs_symlink(limiter, link)
+    end
+  end
+  return true
+end
+
+function M.setup()
+  local env = vim.env
+  prepend_path(bin) -- build-load, build-limit
+  if ensure_shims() then
+    prepend_path(shims)
+  elseif (env.CMAKE_BUILD_PARALLEL_LEVEL or "") == "" then
+    -- no limiter: at least fewer jobs (threads - 1, one per 2 GB)
+    local gib = math.floor(vim.uv.get_total_memory() / 1073741824)
+    env.CMAKE_BUILD_PARALLEL_LEVEL = tostring(math.max(1, math.min(vim.uv.available_parallelism() - 1, math.floor(gib / 2))))
+  end
+  if vim.fn.executable("ccache") == 1 then
+    for _, lang in ipairs({ "C", "CXX" }) do
+      local var = "CMAKE_" .. lang .. "_COMPILER_LAUNCHER"
+      if (env[var] or "") == "" then
+        env[var] = "ccache"
+      end
+    end
+  end
+  if vim.fn.has("mac") == 0 and (env.LDFLAGS or "") == "" then
+    if vim.fn.executable("mold") == 1 then
+      env.LDFLAGS = "-fuse-ld=mold"
+    elseif vim.fn.executable("ld.lld") == 1 then
+      env.LDFLAGS = "-fuse-ld=lld"
+    end
+  end
+end
+
+---build-load with args; the result as a notification
+local function build_load(args)
+  if vim.fn.executable(bin .. "/build-load") == 0 then
+    return vim.notify("no " .. bin .. "/build-load", vim.log.levels.ERROR, { title = "Build load" })
+  end
+  local r = vim.system(vim.list_extend({ bin .. "/build-load" }, args), { text = true }):wait()
+  local out = vim.trim((r.stdout or "") .. (r.stderr or ""))
+  vim.notify(out, r.code == 0 and vim.log.levels.INFO or vim.log.levels.ERROR, { title = "Build load" })
+  return out
+end
+
+M.profiles = {
+  { "low", "a quarter of the threads, nice 19, memory 40 % / 55 % — work while it builds" },
+  { "medium", "half the threads, nice 10, memory 60 % / 75 % (default)" },
+  { "high", "all threads but one, nice 5, memory 75 % / 85 %" },
+  { "max", "every thread, no limits — when you are away" },
+  { "jobs", "a fixed number of jobs (keeps the profile's limits)" },
+  { "auto", "jobs from the profile again" },
+}
+
+---:BuildLoad [profile | jobs N | auto]; no argument: a list
+function M.command(args)
+  if #args > 0 then
+    if args[1] == "auto" then
+      return build_load({ "jobs", "auto" })
+    end
+    return build_load(args)
+  end
+  local now = vim.trim(vim.system({ bin .. "/build-load" }, { text = true }):wait().stdout or "")
+  vim.ui.select(M.profiles, {
+    prompt = now ~= "" and now or "Build load",
+    format_item = function(p)
+      return ("%-7s %s"):format(p[1], p[2])
+    end,
+  }, function(p)
+    if not p then
+      return
+    end
+    if p[1] == "jobs" then
+      vim.ui.input({ prompt = "Jobs (of " .. vim.uv.available_parallelism() .. " threads): " }, function(n)
+        if n and n:match("^%d+$") then
+          build_load({ "jobs", n })
+        end
+      end)
+    elseif p[1] == "auto" then
+      build_load({ "jobs", "auto" })
+    else
+      build_load({ p[1] })
+    end
+  end)
+end
+
+return M

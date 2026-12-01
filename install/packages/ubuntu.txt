@@ -15,5 +15,12 @@ fd-find
 fzf
 golang-go
 clang-format
+# C/C++ builds: ccache (compile cache), mold (fast linker), libgtest-dev (no GoogleTest build per project)
+cmake
+ninja-build
+ccache
+mold
+libgtest-dev
+gcovr
 socat
 aria2

@@ -24,6 +24,12 @@ brew "fzf"
 brew "htop"
 brew "wget"
 brew "clang-format"
+# C/C++ builds: ccache (compile cache), googletest (no GoogleTest build per project)
+brew "cmake"
+brew "ninja"
+brew "ccache"
+brew "googletest"
+brew "gcovr"
 brew "go"
 # YubiKey (yubikey-setup-mac, yubikey/README.md)
 brew "ykman"

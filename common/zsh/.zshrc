@@ -71,5 +71,27 @@ if (( !is_darwin )); then
 	done
 fi
 
+# C/C++ builds that don't freeze the system (every CMake project):
+#   cmake --build / ninja / make / ctest go through build-limit (shims first in PATH):
+#   jobs, nice and on Linux a systemd scope with CPU and memory limits, by load profile:
+#     build-load                show it      build-load low|medium|high|max   change it
+#     build-load jobs 6|auto    fixed jobs   BUILD_LOAD=low cmake --build …    one build
+#   ccache as compiler launcher, mold (or lld) as linker, when installed (new build folders)
+# Neovim does the same (lua/util/buildenv.lua; :BuildLoad, <leader>mL).
+if [[ -x $HOME/.config/nvim/bin/build-limit ]]; then
+  _shims=${XDG_DATA_HOME:-$HOME/.local/share}/build-limit/shims
+  [[ -e $_shims/cmake ]] || $HOME/.config/nvim/bin/build-limit --shims >/dev/null
+  path=("$_shims" "$HOME/.config/nvim/bin" $path)
+  unset _shims
+fi
+if (( $+commands[ccache] )); then
+  export CMAKE_C_COMPILER_LAUNCHER="${CMAKE_C_COMPILER_LAUNCHER:-ccache}"
+  export CMAKE_CXX_COMPILER_LAUNCHER="${CMAKE_CXX_COMPILER_LAUNCHER:-ccache}"
+fi
+if [[ $OSTYPE != darwin* && -z $LDFLAGS ]]; then
+  if (( $+commands[mold] )); then export LDFLAGS=-fuse-ld=mold
+  elif (( $+commands[ld.lld] )); then export LDFLAGS=-fuse-ld=lld; fi
+fi
+
 # machine-specific additions, not in git
 [[ -r ~/.zshrc.local ]] && source ~/.zshrc.local

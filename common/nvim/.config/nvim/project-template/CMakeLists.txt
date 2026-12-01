@@ -40,16 +40,31 @@ endif()
 add_executable(demo_app src/main.cpp)
 target_link_libraries(demo_app PRIVATE demo_core)
 
+# Ninja: at most 2 links at once (linking takes the most memory). Compile jobs:
+# CMAKE_BUILD_PARALLEL_LEVEL (the shell and Neovim set it from CPU threads and RAM)
+set_property(GLOBAL APPEND PROPERTY JOB_POOLS link_jobs=2)
+set(CMAKE_JOB_POOL_LINK link_jobs)
+
 # --- GoogleTest ----------------------------------------------------------------
 if(BUILD_TESTS)
-  include(FetchContent)
-  FetchContent_Declare(
-    googletest
-    URL https://github.com/google/googletest/archive/refs/tags/v1.17.0.tar.gz
-        DOWNLOAD_EXTRACT_TIMESTAMP TRUE)
-  set(INSTALL_GTEST OFF CACHE BOOL "" FORCE)
-  set(gtest_force_shared_crt ON CACHE BOOL "" FORCE)
-  FetchContent_MakeAvailable(googletest)
+  # the installed GoogleTest (Arch gtest, Ubuntu libgtest-dev, brew googletest) is used as
+  # is; only without it is GoogleTest downloaded and compiled, once per build folder
+  option(USE_SYSTEM_GTEST "Use an installed GoogleTest when there is one" ON)
+  if(USE_SYSTEM_GTEST)
+    find_package(GTest 1.12 CONFIG QUIET)
+  endif()
+  if(GTest_FOUND)
+    message(STATUS "GoogleTest ${GTest_VERSION}: installed (${GTest_DIR})")
+  else()
+    include(FetchContent)
+    FetchContent_Declare(
+      googletest
+      URL https://github.com/google/googletest/archive/refs/tags/v1.17.0.tar.gz
+          DOWNLOAD_EXTRACT_TIMESTAMP TRUE)
+    set(INSTALL_GTEST OFF CACHE BOOL "" FORCE)
+    set(gtest_force_shared_crt ON CACHE BOOL "" FORCE)
+    FetchContent_MakeAvailable(googletest)
+  endif()
 
   enable_testing()
   # every tests/*_test.cpp (new ones, also from <leader>tm stubs, need no edit here)
