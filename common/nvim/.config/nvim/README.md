@@ -441,7 +441,18 @@ limit only the build is killed. On macOS (or without systemd) jobs + nice.
 
 Takes effect from the next build (stored in `~/.config/build-load`). An explicit `-j` wins.
 
-Also: `ccache` as compiler launcher and `mold` (or lld) as linker when installed; the
+**ccache** (compile cache): every CMake configure gets `-DCMAKE_{C,CXX}_COMPILER_LAUNCHER=ccache`
+through build-limit, so build folders made before ccache use it too (one full build, then
+hits). A clean rebuild of the template: 10.2 s → 0.4 s. Settings in
+`~/.config/ccache/ccache.conf` (20 GB, compressed, paths relative to `$HOME`); `<leader>mC`
+shows the hit rate, resets it or empties the cache (`ccache -s` in the terminal). An explicit
+launcher (sccache …) is kept; `BUILD_CCACHE=0` turns it off.
+
+ccache and mold do different jobs, use both: ccache skips compiling files that didn't change
+(most of a build's time and memory), mold makes the link step, which runs on every build,
+several times faster with much less memory.
+
+Also: `mold` (or lld) as linker when installed; the
 project-template uses the installed GoogleTest (`gtest`) instead of compiling it in every
 build folder, and links at most 2 at once; clangd indexes at low priority with half the
 threads and keeps preambles on disk. Packages: `pacman -S ccache mold gtest` (install.sh

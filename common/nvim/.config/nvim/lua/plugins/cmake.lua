@@ -55,6 +55,7 @@ return {
       cmake_virtual_text_support = true,
     },
     keys = {
+      { "<leader>mC", function() require("util.buildenv").ccache() end, desc = "ccache: statistics / reset / empty" },
       { "<leader>mL", "<cmd>BuildLoad<cr>", desc = "Build load (low … max: jobs, CPU, memory)" },
       { "<leader>mi", "<cmd>CppInit<cr>", desc = "Init project (configure, build, clangd, tests)" },
       { "<leader>mg", "<cmd>CMakeGenerate<cr>", desc = "Generate (configure)" },

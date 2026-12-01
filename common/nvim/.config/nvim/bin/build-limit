@@ -17,6 +17,10 @@
 #   macOS / no systemd user manager: jobs + nice
 # cmake configure / --version / -E … run unlimited (light, and called often).
 #
+# ccache: every cmake configure gets -DCMAKE_{C,CXX}_COMPILER_LAUNCHER=ccache when ccache is
+# installed, so also build folders configured before ccache was there use it (one full
+# rebuild, then cache hits). Not when the command sets a launcher itself; BUILD_CCACHE=0: off.
+#
 # Profile: BUILD_LOAD=low cmake --build … for one run, else ~/.config/build-load.
 
 set -u
@@ -118,6 +122,24 @@ real_tool() {
   IFS=$old_ifs; return 1
 }
 
+# a cmake configure run (not --build, -E, --version, …)?
+is_configure() {
+  for a in "$@"; do
+    case $a in
+      --build | --install | --open | -E | -P | --version | -version | --help | -h | -N | \
+        --list-presets* | --workflow | --system-information | --find-package | --graphviz* | -L*) return 1 ;;
+    esac
+  done
+  for a in "$@"; do
+    case $a in
+      -S* | -B* | --preset* | --fresh) return 0 ;;
+      -*) ;;
+      *) [ -d "$a" ] && return 0 ;;
+    esac
+  done
+  return 1
+}
+
 path_without_shims() {
   printf '%s' "$PATH" | tr ':' '\n' | grep -vxF "$shims" | paste -sd: -
 }
@@ -131,7 +153,14 @@ run_limited() {
   case $(basename "$tool") in
     cmake)
       heavy=0
-      for a in "$@"; do case $a in --build | --workflow) heavy=1 ;; esac; done ;;
+      for a in "$@"; do case $a in --build | --workflow) heavy=1 ;; esac; done
+      if [ "$heavy" -eq 0 ] && [ "${BUILD_CCACHE:-1}" != 0 ] && is_configure "$@" &&
+        command -v ccache >/dev/null 2>&1; then
+        case " $* " in
+          *COMPILER_LAUNCHER*) ;;
+          *) set -- "$@" -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache ;;
+        esac
+      fi ;;
   esac
   [ "$heavy" -eq 0 ] && exec "$real" "$@"
   load_profile
