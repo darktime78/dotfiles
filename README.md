@@ -461,6 +461,12 @@ installs them). Launchers and LDFLAGS are read when a build folder is first conf
 
 ## Notes
 
+* Started inside a CMake project, Neovim prepares the first C++ file in the background
+  while the dashboard / picker is open: the tree-sitter C++ queries (`textobjects` alone
+  took ~100 ms on the first buffer) and the plugins the first file loads (lspconfig,
+  clangd_extensions, gitsigns, …). Opening the first file: ~190 ms → ~30 ms (measured).
+  clangd still needs about a second for its first parse of a GoogleTest file; that runs
+  in the background. Off: `vim.g.cpp_prewarm = false`.
 * cmake-tools works on the current directory: opening a file of a CMake project moves the cwd
   to its top-level CMakeLists.txt (`vim.g.cmake_auto_cd = false` turns that off; then start
   Neovim in the project root).

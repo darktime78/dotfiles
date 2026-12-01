@@ -31,6 +31,32 @@ end
 
 local test_ext = { cpp = true, cppm = true, cc = true, cxx = true, ["c++"] = true } -- as neotest-gtest
 
+local test_files_cache = {} -- root -> { at, files } (M.discovered)
+
+---Has this build folder registered tests (CTestTestfile.cmake)? Top level first, then a
+---short walk that skips _deps and CMakeFiles (a `**` glob there took 170 ms and more,
+---on the main loop, when the first file opens)
+function M.has_tests(dir)
+  if vim.uv.fs_stat(dir .. "/CTestTestfile.cmake") then
+    return true
+  end
+  if not vim.uv.fs_stat(dir) then
+    return false
+  end
+  for name, kind in vim.fs.dir(dir, {
+    depth = 4,
+    skip = function(d)
+      local base = vim.fs.basename(d)
+      return base ~= "_deps" and base ~= "CMakeFiles" and base ~= "Testing" and base:sub(1, 1) ~= "."
+    end,
+  }) do
+    if kind == "file" and vim.fs.basename(name) == "CTestTestfile.cmake" then
+      return true
+    end
+  end
+  return false
+end
+
 ---The project's GoogleTest files (test_*.cpp / *_test.cpp outside build and vendor dirs)
 ---@param root string
 ---@return string[]
@@ -462,7 +488,11 @@ end
 ---@param tries integer? retries left while neotest is still discovering the test files
 function M.map_tests(tries)
   tries = tries or 20
-  if not pcall(require, "neotest-gtest") then
+  -- neotest first: loading it (lazy.nvim) runs its config, which sets up neotest-gtest.
+  -- Requiring neotest-gtest first loads neotest from inside it, and neotest's config then
+  -- requires neotest-gtest again -> "loop or previous error", the summary broken for good.
+  local okn, neotest_mod = pcall(require, "neotest")
+  if not okn or type(neotest_mod) ~= "table" or not neotest_mod.state or not pcall(require, "neotest-gtest") then
     return
   end
   -- our mapping (M.map_with_ctest), not neotest-gtest's :ConfigureGtestAll: that one only
@@ -471,8 +501,8 @@ function M.map_tests(tries)
   local ctest = { configure_all = M.map_with_ctest }
   -- neotest must have discovered the test files first: mapping only covers files that are
   -- in its positions tree, so wait until every test file of the project is there
-  local nok, neotest = pcall(require, "neotest")
-  if nok and tries == 20 then
+  local nok, neotest = true, neotest_mod
+  if tries == 20 then
     -- neotest discovers lazily (first summary / run): start it, or there is nothing to map
     local oknio, nio = pcall(require, "nio")
     if oknio and neotest.run and neotest.run.get_tree_from_args then
@@ -617,7 +647,7 @@ function M.map_with_ctest()
   local okn, neotest = pcall(require, "neotest")
   local okr, registry = pcall(require, "neotest-gtest.executables.global_registry")
   local oknio, nio = pcall(require, "nio")
-  if not (okn and okr and oknio) then
+  if not (okn and okr and oknio and type(neotest) == "table" and neotest.state) then
     return
   end
   nio.run(function()
@@ -671,7 +701,12 @@ function M.discovered(neotest)
   if not root then
     return true
   end
-  for _, file in ipairs(M.test_files(root)) do
+  -- the scan is cached a few seconds: this runs every second while neotest discovers
+  local now = vim.uv.now()
+  if not test_files_cache[root] or now - test_files_cache[root].at > 10000 then
+    test_files_cache[root] = { at = now, files = M.test_files(root) }
+  end
+  for _, file in ipairs(test_files_cache[root].files) do
     local real, found = vim.uv.fs_realpath(file) or file, false
     for _, id in ipairs(ids) do
       local tree = neotest.state.positions(id)
@@ -741,9 +776,73 @@ local function follow_root(buf)
   end
 end
 
+local warm = {} -- parsed tree-sitter queries, kept alive (M.prewarm)
+
+-- plugins that load with the first C/C++ file (lspconfig starts clangd, …)
+local warm_plugins = {
+  "nvim-lspconfig", "mason-lspconfig.nvim", "clangd_extensions.nvim", "gitsigns.nvim",
+  "todo-comments.nvim", "mini.hipatterns", "mini.icons", "incline.nvim", "nvim-lint",
+}
+
+---Started in a CMake project: do the first-C++-file work in the background, a step per
+---tick, while the dashboard / file picker is open: tree-sitter C++ queries (compiling them
+---took ~60 % of opening the first file) and the plugins the first file loads. The first
+---file then opens about as fast as the second. Off: vim.g.cpp_prewarm = false.
+function M.prewarm()
+  if vim.g.cpp_prewarm == false or not M.root_dir(vim.uv.cwd()) then
+    return
+  end
+  local steps = {
+    function()
+      pcall(vim.treesitter.language.add, "cpp")
+    end,
+  }
+  -- textobjects is the expensive one (~100 ms: LazyVim checks it for every new buffer)
+  for _, q in ipairs({ "textobjects", "highlights", "injections", "folds", "indents", "locals" }) do
+    steps[#steps + 1] = function()
+      -- Neovim caches parsed queries weakly: keep them, or they are collected (and parsed
+      -- again by the first buffer) before a file is opened
+      local ok, query = pcall(vim.treesitter.query.get, "cpp", q)
+      if ok and query then
+        warm[#warm + 1] = query
+      end
+    end
+  end
+  steps[#steps + 1] = function()
+    local ok, cfg = pcall(require, "lazy.core.config")
+    if not ok then
+      return
+    end
+    local names = vim.tbl_filter(function(name)
+      local p = cfg.plugins[name]
+      return p and not p._.loaded
+    end, warm_plugins)
+    if #names > 0 then
+      pcall(require("lazy").load, { plugins = names })
+    end
+  end
+  local i = 0
+  local function next_step()
+    i = i + 1
+    if steps[i] and vim.api.nvim_buf_get_name(0):match("%.[ch]p?p?$") == nil then
+      steps[i]()
+      vim.defer_fn(next_step, 30)
+    end
+  end
+  vim.defer_fn(next_step, 300)
+end
+
 ---Autocommands: cwd = project root, configure once on the first C/C++ file, map tests
 function M.setup()
   local group = vim.api.nvim_create_augroup("cmake_auto", { clear = true })
+  vim.api.nvim_create_autocmd("User", {
+    group = group,
+    pattern = "VeryLazy",
+    once = true,
+    callback = function()
+      M.prewarm()
+    end,
+  })
   vim.api.nvim_create_autocmd("BufEnter", {
     group = group,
     pattern = { "*.cpp", "*.cc", "*.cxx", "*.c", "*.hpp", "*.h", "*.hh", "*.hxx", "*.ipp", "*.tpp", "CMakeLists.txt", "*.cmake" },
@@ -768,7 +867,7 @@ function M.setup()
           if configured(root) then
             link_compile_db(root)
             -- a built project: map its test files (quiet if nothing is built yet)
-            if vim.fn.executable("ctest") == 1 and vim.fn.glob(build_dir(root) .. "/**/CTestTestfile.cmake") ~= "" then
+            if vim.fn.executable("ctest") == 1 and M.has_tests(build_dir(root)) then
               vim.defer_fn(function()
                 M.map_tests()
               end, 2000)
