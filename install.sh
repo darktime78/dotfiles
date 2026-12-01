@@ -16,7 +16,8 @@
 # Config files are linked one by one (~/.config/sway/config -> this folder), never
 # whole folders, so programs that write into ~/.config never write into git.
 # Anything in the way is moved to ~/.local/state/dotfiles/backup-DATE/.
-# Safe to run again (after git pull, too): it only does what is missing.
+# Safe to run again (after git pull, too): it only does what is missing. New files from a
+# git am / pull / checkout get linked by themselves (git hooks in .githooks).
 # Works with the old bash 3.2 of macOS.
 
 set -uo pipefail
@@ -499,6 +500,12 @@ macos) link_one "$REPO/yubikey/macos/yubikey-setup-mac" .local/bin/yubikey-setup
 arch) link_one "$REPO/yubikey/linux/yubikey-setup" .local/bin/yubikey-setup ;;
 esac
 info "$LINKED new link(s)"
+
+# files that later patches / pulls add get linked by the git hooks in .githooks
+# (git am, git pull, branch switch -> tools/relink.sh); an own hooksPath stays
+if ((!DRY)) && [[ -d $REPO/.git ]] && [[ -z $(git -C "$REPO" config --get core.hooksPath) ]]; then
+	git -C "$REPO" config core.hooksPath .githooks && info "git hooks on: new files get linked after git am / pull"
+fi
 ((DRY)) || { mkdir -p "$STATE"; echo "$REPO" >"$STATE/repo"; } # for a later move of this folder
 
 step "Local files (not in git)"

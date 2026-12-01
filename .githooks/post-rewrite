@@ -1,0 +1,3 @@
+#!/bin/sh
+# new files of this repo get their links (tools/relink.sh)
+exec "$(git rev-parse --show-toplevel)/tools/relink.sh"

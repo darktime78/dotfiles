@@ -3,7 +3,16 @@ return {
   {
     "Civitasv/cmake-tools.nvim",
     init = function()
-      require("util.buildenv").setup() -- build load limits, ccache, mold for every build
+      -- build load limits, ccache, mold for every build
+      local ok_buildenv, buildenv = pcall(require, "util.buildenv")
+      if ok_buildenv then
+        buildenv.setup()
+      else
+        -- a file a newer dotfiles patch added, not linked yet (install.sh links one by one)
+        vim.schedule(function()
+          vim.notify("lua/util/buildenv.lua is missing: cd ~/.dotfiles && ./install.sh --links-only", vim.log.levels.WARN)
+        end)
+      end
       vim.api.nvim_create_user_command("BuildTimes", function()
         require("util.buildenv").times()
       end, { desc = "Last build: where the time went" })
