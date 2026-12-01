@@ -67,6 +67,11 @@ start [dev|battery] stop restart load|unload qwen-agent|qwen-chat|qwen-code gpu 
 logs [fim|router] bench [agent|chat|fim] chat`. Other commands (`pull`, `uninstall`)
 only on the host.
 
+Model files (`<leader>am` → "⊞ Model files on this computer", `localai model …`) run on the
+host too, so the paths are the host's. They need `model` in localai-ctl's allowlist on the
+host; the interactive parts (`localai model use` without a model, `localai model search`)
+need a terminal, so run those on the host.
+
 ## Storage
 
 | Where | What |

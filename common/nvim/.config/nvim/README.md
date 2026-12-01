@@ -342,6 +342,7 @@ arch-local-ai sets up llama.cpp, the models and OpenCode on Arch Linux. With it 
 | Ollama `:11434`, LM Studio `:1234`, vLLM / other OpenAI-compatible `:8000` | when running |
 | OpenAI, Anthropic, OpenRouter, Groq, Mistral, DeepSeek, Gemini | when the key is set: `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `OPENROUTER_API_KEY`, `GROQ_API_KEY`, `MISTRAL_API_KEY`, `DEEPSEEK_API_KEY`, `GEMINI_API_KEY` (e.g. in `~/.zshrc.local`) |
 | Your own endpoints | `+ Add an endpoint`: name, base URL (`…/v1`), key as an env variable name or the key itself (kept in `~/.local/share/nvim/ai/keys/`, mode 600); `Ctrl-X` in the list removes one |
+| Model **files** no server runs yet | `⊞ Model files on this computer` (or `:AIModels files`): GGUF files in Downloads, LM Studio, the Hugging Face cache, Ollama's models, `MODEL_SEARCH_DIRS` (`localai model scan`, arch-local-ai). Pick one → autocomplete, agent, chat, Claude Code, or your own router model (`localai model use / add` in a terminal, with its checks). Also: search Hugging Face and download, or scan the whole disk |
 
 Picking a model asks what for: **chat** (`<leader>ae` edits and OpenCode), **autocomplete**
 (llama.cpp servers, which have `/infill`), or both. `✎ Type a model name` takes a model the
