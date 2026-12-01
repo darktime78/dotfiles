@@ -1,3 +1,6 @@
+-- Models: <leader>am searches the models on this machine and in clouds with a key, picks one
+-- for chat / autocomplete, or adds your own endpoint (lua/util/aimodels.lua).
+--
 -- Local Qwen (arch-local-ai) in Neovim: autocomplete with llama.vim, <leader>a… to control
 -- the servers, status in the statusline. Same on the host and in the nvim-cpp container.
 --
@@ -62,11 +65,14 @@ return {
       end
       hl()
       vim.api.nvim_create_autocmd("ColorScheme", { callback = hl })
+      -- the models picked in <leader>am replace the endpoints above (util/aimodels.lua)
+      require("util.aimodels").setup()
     end,
     config = function()
       L.setup()
     end,
     keys = {
+      { "<leader>am", function() require("util.aimodels").pick() end, desc = "Models: search / pick / add your own" },
       { "<leader>at", "<cmd>LlamaToggle<cr>", desc = "Autocomplete on/off" },
       { "<leader>aa", term("status"), desc = "Status (servers, models, RAM, GPU)" },
       { "<leader>ad", term("doctor"), desc = "Doctor (autocomplete on the MX350?)" },
@@ -99,6 +105,6 @@ return {
 
   {
     "folke/which-key.nvim",
-    opts = { spec = { { "<leader>a", group = "local AI (Qwen)", icon = { icon = "󰚩 ", color = "green" } } } },
+    opts = { spec = { { "<leader>a", group = "AI (models, local Qwen)", icon = { icon = "󰚩 ", color = "green" } } } },
   },
 }

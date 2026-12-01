@@ -96,5 +96,8 @@ if [[ $OSTYPE != darwin* && -z $LDFLAGS ]]; then
   elif (( $+commands[ld.lld] )); then export LDFLAGS=-fuse-ld=lld; fi
 fi
 
+# OpenCode in the terminal uses the model picked in Neovim (<leader>am)
+[[ -r $HOME/.local/share/nvim/ai/opencode.json ]] && export OPENCODE_CONFIG=$HOME/.local/share/nvim/ai/opencode.json
+
 # machine-specific additions, not in git
 [[ -r ~/.zshrc.local ]] && source ~/.zshrc.local
