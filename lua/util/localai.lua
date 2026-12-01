@@ -142,6 +142,7 @@ local function exe()
   end
   vim.notify("`localai` not found: install arch-local-ai on the host", vim.log.levels.ERROR, { title = "LocalAI" })
 end
+M.exe = exe
 
 -- short commands (start, stop, load …): result as a notification
 function M.run(args, on_exit)
@@ -200,6 +201,7 @@ local SUB = {
   gpu = { "fim", "intel", "agent", "all", "off" },
   logs = { "router", "fim" },
   bench = { "agent", "chat", "fim" },
+  model = { "list", "scan", "use", "search", "add", "remove", "info" },
 }
 local QUICK = { start = true, stop = true, restart = true, load = true, unload = true, chat = true }
 

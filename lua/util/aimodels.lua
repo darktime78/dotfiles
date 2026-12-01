@@ -12,6 +12,8 @@
 --   cloud  OpenAI, Anthropic, OpenRouter, Groq, Mistral, DeepSeek, Gemini: when the key is in
 --          the environment (OPENAI_API_KEY, ANTHROPIC_API_KEY, …)
 --   yours  any OpenAI-compatible endpoint added in the list ("+ Add an endpoint")
+--   files  GGUF files on the disk that no server runs yet: "⊞ Model files on this computer"
+--          puts one behind the local servers (util/aifiles.lua, `localai model`)
 --
 -- Saved in stdpath("data")/ai/models.json; typed API keys in ai/keys/<id>.key (mode 600).
 -- OpenCode: once a chat model is picked, ai/opencode.json (providers + "model") is
@@ -493,6 +495,8 @@ function M.items(found, missing)
   special("+ Add an endpoint (your own server or service)…", "add",
     "# Add an endpoint\n\nAny OpenAI-compatible API: a llama.cpp / vLLM / Ollama server on another machine, a company gateway, a cloud service.\n\nAsked: name, base URL (…/v1), API key (an environment variable name, or the key itself: stored in `" .. dir .. "/keys`, mode 600).")
   special("✎ Type a model name (not in the list)…", "type", "# Type a model name\n\nPick the endpoint, then type the model id as the API knows it.")
+  special("⊞ Model files on this computer (GGUF: downloads, LM Studio, Ollama…)", "files",
+    "# Model files on this computer\n\nGGUF files that no server runs yet: Downloads, LM Studio, the Hugging Face cache, Ollama's models, or any folder (`localai model scan`).\n\nPick one to serve it with the local servers: autocomplete, agent, chat, Claude Code, or as your own router model. Also: search Hugging Face and download.")
   special("↺ Back to the local Qwen servers", "reset", "# Reset\n\nchat: qwen-agent on the router, autocomplete: the FIM server (arch-local-ai), as before any choice.")
   for _, p in ipairs(M.providers()) do
     for _, m in ipairs(found[p.id] or (p.custom and p.models and vim.tbl_map(function(id)
@@ -546,6 +550,8 @@ local function handle(item, found)
     type_model(found)
   elseif item.action == "reset" then
     M.reset()
+  elseif item.action == "files" then
+    require("util.aifiles").pick()
   elseif item.provider then
     choose_role(item.provider, item.model, item.fim)
   end
@@ -606,10 +612,12 @@ function M.pick()
   end)
 end
 
----:AIModels [add | reset | list]
+---:AIModels [add | files | reset | list]
 function M.command(args)
   local sub = args[1]
-  if sub == "add" then
+  if sub == "files" then
+    require("util.aifiles").pick()
+  elseif sub == "add" then
     M.add()
   elseif sub == "reset" then
     M.reset()
@@ -632,7 +640,7 @@ function M.setup()
     nargs = "?",
     desc = "AI models: search / pick / add your own",
     complete = function()
-      return { "add", "reset", "list" }
+      return { "add", "files", "reset", "list" }
     end,
   })
 end
