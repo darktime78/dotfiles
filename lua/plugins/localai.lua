@@ -66,7 +66,15 @@ return {
       hl()
       vim.api.nvim_create_autocmd("ColorScheme", { callback = hl })
       -- the models picked in <leader>am replace the endpoints above (util/aimodels.lua)
-      require("util.aimodels").setup()
+      local ok_aimodels, aimodels = pcall(require, "util.aimodels")
+      if ok_aimodels then
+        aimodels.setup()
+      else
+        -- a file a newer dotfiles patch added, not linked yet (install.sh links one by one)
+        vim.schedule(function()
+          vim.notify("lua/util/aimodels.lua is missing: cd ~/.dotfiles && ./install.sh --links-only", vim.log.levels.WARN)
+        end)
+      end
     end,
     config = function()
       L.setup()
