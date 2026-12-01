@@ -4,7 +4,8 @@
 --     (jobs, nice, and on Linux a systemd scope with CPU and memory limits)
 --   * :BuildLoad [low|medium|high|max|jobs N|auto] / <leader>mL switch it; the terminal's
 --     `build-load` is the same setting (~/.config/build-load), it applies from the next build
---   * ccache as compiler launcher and mold (or lld) as linker when installed
+--   * ccache: launcher for every configure (build-limit; also old build folders), its config
+--     ~/.config/ccache/ccache.conf, statistics on <leader>mC; mold (or lld) as linker
 -- Launchers and LDFLAGS are read when a build folder is first configured: rm -rf it once.
 local M = {}
 
@@ -46,6 +47,10 @@ function M.setup()
     env.CMAKE_BUILD_PARALLEL_LEVEL = tostring(math.max(1, math.min(vim.uv.available_parallelism() - 1, math.floor(gib / 2))))
   end
   if vim.fn.executable("ccache") == 1 then
+    local conf = vim.env.HOME .. "/.config/ccache/ccache.conf"
+    if (env.CCACHE_CONFIGPATH or "") == "" and vim.uv.fs_stat(conf) then
+      env.CCACHE_CONFIGPATH = conf
+    end
     for _, lang in ipairs({ "C", "CXX" }) do
       local var = "CMAKE_" .. lang .. "_COMPILER_LAUNCHER"
       if (env[var] or "") == "" then
@@ -60,6 +65,26 @@ function M.setup()
       env.LDFLAGS = "-fuse-ld=lld"
     end
   end
+end
+
+---<leader>mC: ccache statistics, reset them, or empty the cache
+function M.ccache()
+  if vim.fn.executable("ccache") == 0 then
+    return vim.notify("ccache is not installed: sudo pacman -S ccache", vim.log.levels.WARN, { title = "ccache" })
+  end
+  local function show(args, title)
+    local r = vim.system(vim.list_extend({ "ccache" }, args), { text = true }):wait()
+    vim.notify(vim.trim((r.stdout or "") .. (r.stderr or "")), r.code == 0 and vim.log.levels.INFO or vim.log.levels.ERROR, { title = title })
+  end
+  vim.ui.select({ "statistics", "reset statistics", "empty the cache" }, { prompt = "ccache" }, function(choice)
+    if choice == "statistics" then
+      show({ "--show-stats" }, "ccache")
+    elseif choice == "reset statistics" then
+      show({ "--zero-stats" }, "ccache")
+    elseif choice == "empty the cache" and vim.fn.confirm("Empty the ccache cache?", "&Empty\n&Cancel", 2) == 1 then
+      show({ "--clear" }, "ccache")
+    end
+  end)
 end
 
 ---build-load with args; the result as a notification

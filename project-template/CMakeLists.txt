@@ -40,6 +40,13 @@ endif()
 add_executable(demo_app src/main.cpp)
 target_link_libraries(demo_app PRIVATE demo_core)
 
+# ccache: compile cache (rebuilds after a clean, or in another build folder, are mostly
+# cache hits); the dotfiles also pass it on every configure, this covers other setups
+find_program(CCACHE_PROGRAM ccache)
+if(CCACHE_PROGRAM AND NOT CMAKE_CXX_COMPILER_LAUNCHER)
+  set(CMAKE_CXX_COMPILER_LAUNCHER "${CCACHE_PROGRAM}")
+endif()
+
 # Ninja: at most 2 links at once (linking takes the most memory). Compile jobs:
 # CMAKE_BUILD_PARALLEL_LEVEL (the shell and Neovim set it from CPU threads and RAM)
 set_property(GLOBAL APPEND PROPERTY JOB_POOLS link_jobs=2)
