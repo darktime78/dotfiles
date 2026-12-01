@@ -235,7 +235,7 @@ EOF
     Neovim C++ container: docker-images-update nvim-cpp
 EOF
 	cat <<EOF
-    Local AI (arch-local-ai): unzip the archive, ./install.sh
+    Local AI: cd ~/$DOTFILES_DIR/arch-local-ai && ./install.sh
 EOF
 }
 

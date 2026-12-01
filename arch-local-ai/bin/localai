@@ -1,0 +1,739 @@
+#!/usr/bin/env bash
+# localai — control the local Qwen servers
+#
+#   localai start [dev|battery]   dev: autocomplete + agent/chat (default)
+#                                 battery: agent/chat only, the MX350 can sleep
+#   localai stop                  stop both servers (localai-ctl keeps running for containers)
+#   localai restart               restart whatever is enabled
+#   localai status                services, health, loaded models, memory, GPU
+#   localai logs [fim|router]     follow the server log
+#   localai models                models the router offers and their state
+#   localai load|unload MODEL     load / unload qwen-agent or qwen-chat now
+#   localai devices               Vulkan devices llama.cpp can see
+#   localai doctor                is autocomplete really on the MX350? live test + hints
+#   localai gpu [fim|intel|agent|all|off]  which GPU runs what (localai gpu with no argument shows it)
+#   localai bench [agent|chat|fim] speed on CPU vs Intel iGPU vs MX350
+#   localai pull                  download missing models
+#   localai model                 which model each role uses (fim, agent, chat, code) + your own
+#   localai model scan [--all] [--tsv] [DIR…]   GGUF models on this computer (also Ollama,
+#                                 LM Studio, Hugging Face cache); --all searches the whole disk
+#   localai model use ROLE [MODEL] [--ctx N] [--device D] [--force]
+#                                 pick a model for a role from a list, or give one:
+#                                 /path/x.gguf | file in MODELS_DIR | number from the last scan |
+#                                 ollama:NAME[:TAG] | hf:REPO[:QUANT]
+#   localai model search [TEXT]   search Hugging Face for GGUF models, download, use or add
+#   localai model add ID [MODEL] [--ctx N] [--device D]   your own model in the router
+#                                 (browser chat, OpenCode and <leader>am in Neovim see it)
+#   localai model remove ID       remove one of your own models
+#   localai model info MODEL      what a GGUF file can do (autocomplete, tools, context, size)
+#   localai chat                  open the browser chat UI
+#   localai uninstall [--purge|--yes|--dry-run|--packages]   remove everything install.sh set up
+set -euo pipefail
+here="$(dirname "$(readlink -f "$0")")"
+# shellcheck source=localai-lib.sh
+. "$here/localai-lib.sh"
+load_conf
+
+FIM=localai-fim.service
+ROUTER=localai-router.service
+SOCK=localai-sock.service
+CTL=localai-ctl.service
+sc() { systemctl --user "$@"; }
+
+state() { sc is-active "$1" 2>/dev/null || true; }
+
+cmd_start() {
+  case "${1:-dev}" in
+    dev)
+      sc start "$ROUTER" "$FIM" "$SOCK"
+      info "started autocomplete + agent/chat (+ socket for claude-local)"
+      ;;
+    battery)
+      sc stop "$FIM" 2>/dev/null || true
+      sc start "$ROUTER" "$SOCK"
+      info "battery mode: autocomplete off, agent/chat on (MX350 idle)"
+      ;;
+    *) die "usage: localai start [dev|battery]" ;;
+  esac
+}
+
+cmd_status() {
+  printf '%-22s %-9s %s\n' service state health
+  local p s h
+  for s in "$FIM:$FIM_PORT" "$ROUTER:$ROUTER_PORT"; do
+    p="${s##*:}" s="${s%%:*}"
+    if health "$p"; then h="ok  http://127.0.0.1:$p"; else h="-"; fi
+    printf '%-22s %-9s %s\n' "${s%.service}" "$(state "$s")" "$h"
+  done
+  local sock_h="-"
+  [ -S "$LLM_SOCKET" ] && sock_h="$LLM_SOCKET"
+  printf '%-22s %-9s %s\n' "${SOCK%.service}" "$(state "$SOCK")" "$sock_h"
+  local ctl_h="-"
+  [ -S "$CTL_SOCKET" ] && ctl_h="$CTL_SOCKET"
+  printf '%-22s %-9s %s\n' "${CTL%.service}" "$(state "$CTL")" "$ctl_h"
+  if health "$ROUTER_PORT"; then
+    echo
+    cmd_models || true
+  fi
+  echo
+  free -h | sed -n '1,2p'
+  if command -v nvidia-smi >/dev/null 2>&1; then
+    nvidia-smi --query-gpu=name,memory.used,memory.total,utilization.gpu,temperature.gpu \
+      --format=csv,noheader 2>/dev/null | sed 's/^/GPU: /' || true
+  fi
+}
+
+cmd_models() {
+  need jq
+  curl -fsS --max-time 3 "http://127.0.0.1:$ROUTER_PORT/models" |
+    jq -r '(.data // .models // [])[] | [.id, (.status.value // .status // "?" | tostring)] | @tsv' |
+    awk -F'\t' 'BEGIN{printf "%-14s %s\n","model","state"} {printf "%-14s %s\n",$1,$2}'
+}
+
+cmd_load() {
+  local action="$1" model="${2:-}"
+  [ -n "$model" ] || die "usage: localai $action qwen-agent|qwen-chat"
+  curl -fsS -X POST -H 'Content-Type: application/json' \
+    -d "{\"model\":\"$model\"}" "http://127.0.0.1:$ROUTER_PORT/models/$action" >/dev/null &&
+    info "$action requested for $model"
+}
+
+cmd_devices() {
+  need llama-server llama-cpp
+  local out
+  out="$(vk_devices)"
+  if [ -z "$out" ]; then
+    warn "llama.cpp sees no Vulkan devices"
+    if ! pacman -Qq ggml-vulkan >/dev/null 2>&1; then
+      warn "the Vulkan backend is not installed. Fix:  sudo pacman -S ggml-vulkan && localai restart"
+    elif command -v vulkaninfo >/dev/null 2>&1 && ! vulkaninfo --summary >/dev/null 2>&1; then
+      warn "Vulkan itself fails: vulkaninfo --summary  (packages vulkan-intel, nvidia-580xx-utils)"
+    else
+      warn "ggml-vulkan is installed but not loaded. Raw output:"
+      llama-server --list-devices 2>&1 | head -n 20 | sed 's/^/    /'
+    fi
+    return 1
+  fi
+  printf '%s\n' "$out" | while IFS=$'\t' read -r id name; do printf '  %-8s %s\n' "$id" "$name"; done
+  echo "  FIM device   -> $(resolve_device "$FIM_DEVICE")  (FIM_DEVICE=$FIM_DEVICE)"
+  echo "  agent device -> $(resolve_device "$AGENT_DEVICE")  (AGENT_DEVICE=$AGENT_DEVICE)"
+}
+
+cmd_bench() {
+  need llama-bench llama-cpp
+  local role="${1:-agent}" file
+  case "$role" in
+    agent) file="$AGENT_MODEL" ;; chat) file="$CHAT_MODEL" ;; fim) file="$FIM_MODEL" ;;
+    *) die "usage: localai bench [agent|chat|fim]" ;;
+  esac
+  file="$(model_path "$file")"
+  [ -s "$file" ] || die "not downloaded: $file"
+
+  local was_router was_fim
+  was_router="$(state "$ROUTER")" was_fim="$(state "$FIM")"
+  info "stopping the servers during the benchmark so they don't skew it"
+  sc stop "$ROUTER" "$FIM" 2>/dev/null || true
+  trap '[ "$was_router" = active ] && sc start "$ROUTER"; [ "$was_fim" = active ] && sc start "$FIM"' EXIT
+
+  local intel nvidia
+  intel="$(resolve_device intel)" nvidia="$(resolve_device nvidia)"
+  info "model: $file   pp512 = prompt processing, tg64 = generation (tokens/s)"
+  echo
+  echo "### CPU ($THREADS threads)"
+  llama-bench -m "$file" -dev none -ngl 0 -t "$THREADS" -p 512 -n 64 -r 2 -o md || true
+  if [ "$intel" != none ]; then
+    echo
+    echo "### Intel iGPU ($intel)"
+    llama-bench -m "$file" -dev "$intel" -ngl 99 -t "$THREADS" -p 512 -n 64 -r 2 -o md ||
+      warn "iGPU run failed — keep the CPU for this model"
+  fi
+  if [ "$nvidia" != none ]; then
+    echo
+    # ngl 0: weights stay in RAM, the MX350 only helps read the prompt (big batches go to the GPU)
+    # partial: as many layers as roughly fit in 2 GB, the rest on the CPU
+    local list
+    case "$role" in fim) list="99" ;; chat) list="0 6 10" ;; *) list="0 12 18" ;; esac
+    local n
+    for n in $list; do
+      echo "### MX350 ($nvidia), $n layers on the card"
+      llama-bench -m "$file" -dev "$nvidia" -ngl "$n" -t "$THREADS" -p 512 -n 64 -r 2 -o md ||
+        warn "MX350 with $n layers failed (not enough VRAM) — the server's auto mode stops before this"
+      echo
+    done
+  fi
+  echo
+  dim "OpenCode sends ~10k prompt tokens on the first turn: pp512 decides how long you wait."
+  dim "MX350 rows clearly faster than CPU: localai gpu agent (4B) or localai gpu all (also the 9B chat)."
+  dim "The server uses n-gpu-layers=auto: it puts on the card as many layers as fit, like the best row."
+  dim "iGPU row fastest instead: set AGENT_DEVICE=\"intel\" (or CHAT_DEVICE) in $LOCALAI_CONF, localai restart"
+}
+
+cmd_doctor() {
+  local nv
+  echo "== 1. Vulkan devices of the system (vulkaninfo)"
+  if command -v vulkaninfo >/dev/null 2>&1; then
+    vulkaninfo --summary 2>/dev/null | grep -E '^GPU[0-9]|deviceName|driverName' | sed 's/^[[:space:]]*/  /' || warn "vulkaninfo lists no GPU"
+  else
+    warn "vulkaninfo missing (package vulkan-tools)"
+  fi
+
+  echo "== 2. NVIDIA driver"
+  if command -v nvidia-smi >/dev/null 2>&1; then
+    nvidia-smi --query-gpu=name,driver_version,memory.used,memory.total,pstate --format=csv,noheader | sed 's/^/  /' ||
+      warn "nvidia-smi failed: is the nvidia module loaded? (lsmod | grep nvidia)"
+  else
+    warn "nvidia-smi missing: the NVIDIA driver is not installed"
+  fi
+
+  echo "== 3. devices llama.cpp sees (this is what matters)"
+  cmd_devices || true
+  nv="$(resolve_device nvidia)"
+  if [ "$nv" = none ]; then
+    warn "llama.cpp does not see the MX350. Check: pacman -Q ggml-vulkan nvidia-580xx-utils"
+    warn "and: ls /usr/share/vulkan/icd.d/  (needs nvidia_icd.json)"
+  fi
+
+  echo "== 4. autocomplete server, this boot"
+  echo "  service: $(state "$FIM")"
+  journalctl --user -u "$FIM" -b --no-pager -o cat 2>/dev/null |
+    grep -E 'FIM:|offloaded|fit|ErrorOutOfDeviceMemory|out of memory|failed|error' | tail -n 12 | sed 's/^/  /' || true
+
+  echo "== 5. live test: one completion"
+  local resp
+  if resp="$(curl -fsS --max-time 30 "http://127.0.0.1:$FIM_PORT/infill" -H 'Content-Type: application/json' \
+    -d '{"input_prefix":"#include <vector>\nint sum(const std::vector<int>& v) {\n    int s = 0;\n","input_suffix":"\n    return s;\n}\n","n_predict":24,"cache_prompt":false}' 2>/dev/null)"; then
+    printf '%s' "$resp" | jq -r '"  prompt \(.timings.prompt_per_second // 0 | floor) tok/s, generation \(.timings.predicted_per_second // 0 | floor) tok/s",
+      "  suggestion: " + ((.content // "") | gsub("\n"; "⏎"))' 2>/dev/null ||
+      warn "unexpected answer: $(printf '%s' "$resp" | head -c 200)"
+  else
+    warn "no answer on port $FIM_PORT (localai logs fim)"
+  fi
+
+  echo "== 6. MX350 memory now"
+  if command -v nvidia-smi >/dev/null 2>&1; then
+    nvidia-smi --query-gpu=memory.used,memory.total --format=csv,noheader | sed 's/^/  used, total: /' || true
+    nvidia-smi 2>/dev/null | grep -i llama | sed 's/^/  /' || true
+  fi
+
+  echo "== verdict"
+  local line
+  line="$(journalctl --user -u "$FIM" -b --no-pager -o cat 2>/dev/null | grep 'FIM:' | tail -n 1 || true)"
+  if [ -z "$line" ]; then
+    warn "autocomplete has not started this boot: localai start"
+  elif [ "$nv" != none ] && printf '%s' "$line" | grep -q " on $nv "; then
+    info "autocomplete runs on the MX350 ($nv)"
+  elif printf '%s' "$line" | grep -q ' on none '; then
+    warn "autocomplete started on the CPU. If step 3 now lists the MX350, run: localai restart"
+  else
+    warn "autocomplete runs on another device: $line"
+  fi
+  dim "Agent and chat (OpenCode) run on the CPU by design. To move the agent: localai gpu agent"
+}
+
+cmd_gpu() {
+  case "${1:-}" in
+    "")
+      echo "autocomplete: FIM_DEVICE=$FIM_DEVICE -> $(resolve_device "$FIM_DEVICE")"
+      echo "agent:        AGENT_DEVICE=$AGENT_DEVICE -> $(resolve_device "$AGENT_DEVICE")"
+      echo "claude-local: CODE_DEVICE=$CODE_DEVICE -> $(resolve_device "$CODE_DEVICE")"
+      echo "chat:         CHAT_DEVICE=$CHAT_DEVICE -> $(resolve_device "$CHAT_DEVICE")"
+      return
+      ;;
+    fim)
+      set_conf FIM_DEVICE auto; set_conf AGENT_DEVICE none; set_conf CODE_DEVICE none; set_conf CHAT_DEVICE none
+      info "MX350 -> autocomplete; agent and claude-local on the CPU (default)"
+      ;;
+    intel)
+      set_conf FIM_DEVICE auto
+      set_conf AGENT_DEVICE intel; set_conf CODE_DEVICE intel; set_conf CHAT_DEVICE intel
+      set_conf AGENT_NGL auto; set_conf CODE_NGL auto; set_conf CHAT_NGL auto
+      info "MX350 -> autocomplete; Intel Iris -> agent, claude-local and chat (whole models, in shared RAM)"
+      dim "the iGPU has no memory of its own: models still use your 16 GB, just through the GPU"
+      ;;
+    agent)
+      set_conf FIM_DEVICE intel; set_conf AGENT_DEVICE nvidia; set_conf CODE_DEVICE nvidia; set_conf CHAT_DEVICE none
+      set_conf AGENT_NGL auto; set_conf CODE_NGL auto
+      info "MX350 -> agent + claude-local (as many layers as fit); autocomplete -> Intel iGPU"
+      dim "faster prompt reading for OpenCode; check autocomplete still feels OK on the iGPU"
+      ;;
+    all)
+      set_conf FIM_DEVICE intel
+      set_conf AGENT_DEVICE nvidia; set_conf CODE_DEVICE nvidia; set_conf CHAT_DEVICE nvidia
+      set_conf AGENT_NGL auto; set_conf CODE_NGL auto; set_conf CHAT_NGL auto
+      info "MX350 -> agent, claude-local and chat; autocomplete -> Intel iGPU"
+      dim "the 9B chat gets only the layers that fit in 2 GB; the rest stays on the CPU"
+      if [ "$MODELS_MAX" -gt 1 ]; then
+        warn "MODELS_MAX=$MODELS_MAX: two models can't share 2 GB of VRAM; set MODELS_MAX=1"
+      fi
+      ;;
+    off)
+      set_conf FIM_DEVICE intel; set_conf AGENT_DEVICE none; set_conf CODE_DEVICE none; set_conf CHAT_DEVICE none
+      info "MX350 unused (battery); autocomplete -> Intel iGPU, agent on the CPU"
+      ;;
+    *) die "usage: localai gpu [fim|intel|agent|all|off]" ;;
+  esac
+  for s in "$ROUTER" "$FIM"; do
+    if [ "$(state "$s")" = active ]; then sc restart "$s"; fi
+  done
+  info "restarted; check with: localai doctor"
+}
+
+cmd_pull() {
+  need jq
+  need curl
+  local role got var
+  for role in fim fim_cpu agent chat; do
+    var="$(role_var "$role")"
+    if got="$(pull_role "$role")"; then
+      if [ "$got" != "${!var}" ]; then
+        set_conf "$var" "$got"
+        info "$var set to $got"
+      fi
+    else
+      warn "could not download the $role model"
+    fi
+  done
+}
+
+# ============================================================================ models
+MODELS_PY="$here/localai-models"
+LAST_SCAN="${XDG_CACHE_HOME:-$HOME/.cache}/localai/last-scan.tsv"
+ROLES="fim agent chat code fim_cpu"
+
+human_size() { awk -v b="$1" 'BEGIN { if (b >= 1073741824) printf "%.1f GB", b/1073741824; else printf "%d MB", b/1048576 }'; }
+
+role_prefix() { # role -> FIM / AGENT / CHAT / CODE (settings prefix)
+  case "$1" in fim | fim_cpu) echo FIM ;; agent) echo AGENT ;; chat) echo CHAT ;; code) echo CODE ;; *) return 1 ;; esac
+}
+role_desc() {
+  case "$1" in
+    fim) echo "autocomplete in Neovim (llama.vim, FIM server)" ;;
+    fim_cpu) echo "autocomplete fallback when no GPU is found" ;;
+    agent) echo "OpenCode build/plan agents  (router id qwen-agent)" ;;
+    chat) echo "OpenCode chat + browser chat  (router id qwen-chat)" ;;
+    code) echo "Claude Code in claude-local  (router id qwen-code)" ;;
+  esac
+}
+role_service() { case "$1" in fim | fim_cpu) echo "$FIM" ;; *) echo "$ROUTER" ;; esac; }
+
+need_py() { command -v python3 >/dev/null 2>&1 || die "python3 is needed for model search (sudo pacman -S python)"; }
+
+# pick PROMPT [PREVIEW-CMD]: choose one line of stdin ("shown<TAB>value…"), print the line
+pick() {
+  local prompt="$1" preview="${2:-}" lines
+  lines="$(cat)"
+  [ -n "$lines" ] || return 1
+  if command -v fzf >/dev/null 2>&1 && { : </dev/tty; } 2>/dev/null; then
+    local args=(--delimiter=$'\t' --with-nth=1 --prompt="$prompt> " --height=80% --reverse --no-sort)
+    [ -n "$preview" ] && args+=(--preview "$preview" --preview-window=right,45%,wrap)
+    printf '%s\n' "$lines" | fzf "${args[@]}" </dev/tty
+    return
+  fi
+  # no fzf: numbered list
+  local i=0 line n
+  while IFS= read -r line; do
+    i=$((i + 1))
+    printf '%3d  %s\n' "$i" "${line%%$'\t'*}" >/dev/tty
+  done <<<"$lines"
+  printf '%s (1-%d, empty = cancel): ' "$prompt" "$i" >/dev/tty
+  read -r n </dev/tty || return 1
+  case "$n" in '' | *[!0-9]*) return 1 ;; esac
+  [ "$n" -ge 1 ] && [ "$n" -le "$i" ] || return 1
+  sed -n "${n}p" <<<"$lines"
+}
+
+# scan rows (TSV from localai-models) -> picker lines "shown<TAB>path<TAB>fim<TAB>tools<TAB>size<TAB>ctx"
+# sorted for ROLE: autocomplete -> FIM-capable first; agents -> tool calling first
+scan_lines() {
+  local role="${1:-}"
+  awk -F'\t' -v role="$role" '
+    function hs(b) { return b >= 1073741824 ? sprintf("%.1fG", b/1073741824) : sprintf("%dM", b/1048576) }
+    {
+      caps = ($8 == "1" ? "fim " : "    ") ($9 == "1" ? "tools " : "      ") ($10 == "1" ? "think" : "     ")
+      name = $3; if (length(name) > 34) name = substr(name, 1, 33) "…"
+      shown = sprintf("%-34s %6s %-7s %-8s %s %-9s %s", name, hs($2), $5, $6, caps, $11, $1)
+      good = (role ~ /^fim/) ? ($8 == "1") : (role == "agent" || role == "code") ? ($9 == "1") : 1
+      printf "%d\t%012d\t%s\t%s\t%s\t%s\t%s\t%s\n", (good ? 0 : 1), (role ~ /^fim/ ? $2 : 0), shown, $1, $8, $9, $2, $7
+    }' | sort -t$'\t' -k1,1n -k2,2n | cut -f3-
+}
+
+do_scan() { # do_scan [args] -> writes LAST_SCAN, prints rows
+  need_py
+  mkdir -p "$(dirname "$LAST_SCAN")"
+  info "looking for GGUF models${1:+ ($*)} …" >&2
+  MODELS_DIR="$MODELS_DIR" MODEL_SEARCH_DIRS="${MODEL_SEARCH_DIRS:-}" "$MODELS_PY" scan "$@" >"$LAST_SCAN.tmp" && mv "$LAST_SCAN.tmp" "$LAST_SCAN"
+  cat "$LAST_SCAN"
+}
+
+model_scan() {
+  local rows
+  if [ "${1:-}" = --tsv ]; then # for programs (Neovim's <leader>am): path size name arch params quant ctx fim tools think source
+    shift
+    do_scan "$@" 2>/dev/null
+    return
+  fi
+  rows="$(do_scan "$@")"
+  [ -n "$rows" ] || { warn "no GGUF models found. localai model search downloads one; --all searches the whole disk"; return 0; }
+  printf '%s\n' "$rows" | scan_lines | awk -F'\t' 'BEGIN { printf "     %-34s %6s %-7s %-8s %-16s %-9s %s\n", "name", "size", "params", "quant", "can do", "from", "path" }
+    { printf "%3d  %s\n", NR, $1 }'
+  dim "use one:  localai model use fim|agent|chat|code NUMBER   (numbers from this list)"
+  # the numbers refer to this order
+  printf '%s\n' "$rows" | scan_lines | cut -f2 >"$LAST_SCAN.order"
+}
+
+# resolve_model ROLE MODEL -> prints the value for *_MODEL (file name, absolute path, ollama:…)
+resolve_model() {
+  local role="$1" m="$2" path
+  case "$m" in
+    ollama:*)
+      "$MODELS_PY" ollama "${m#ollama:}" >/dev/null || return 1
+      echo "$m"
+      ;;
+    hf:*) hf_get "${m#hf:}" ;;
+    *)
+      if [[ "$m" =~ ^[0-9]+$ ]]; then
+        [ -s "$LAST_SCAN.order" ] || die "no earlier list: run localai model scan first"
+        m="$(sed -n "${m}p" "$LAST_SCAN.order")"
+        [ -n "$m" ] || die "no model number $2 in the last scan"
+        case "$m" in ollama:*) echo "$m"; return 0 ;; esac
+      fi
+      if [ -f "$MODELS_DIR/$m" ]; then
+        echo "$m"
+      elif [ -f "$m" ]; then
+        path="$(readlink -f "$m")"
+        # inside MODELS_DIR: keep just the name
+        if [ "$(dirname "$path")" = "$(readlink -f "$MODELS_DIR" 2>/dev/null)" ]; then basename "$path"; else echo "$path"; fi
+      elif [[ "$m" == */* && "$m" != /* && "$m" != ./* ]]; then
+        hf_get "$m" # owner/repo[:quant]
+      else
+        die "not found: $m (a .gguf path, a file in $MODELS_DIR, ollama:NAME, hf:REPO[:QUANT] or a number from localai model scan)"
+      fi
+      ;;
+  esac
+}
+
+# hf_download REPO FILE: into MODELS_DIR (all parts of a split model); prints the first file name
+hf_download() {
+  local repo="$1" file="$2" parts=() f auth=()
+  [ -n "${HF_TOKEN:-}" ] && auth=(-H "Authorization: Bearer $HF_TOKEN")
+  mkdir -p "$MODELS_DIR"
+  if [[ "$file" =~ ^(.*)-00001-of-([0-9]{5})\.gguf$ ]]; then
+    local base="${BASH_REMATCH[1]}" n=$((10#${BASH_REMATCH[2]})) i
+    for ((i = 1; i <= n; i++)); do parts+=("$(printf '%s-%05d-of-%s.gguf' "$base" "$i" "${BASH_REMATCH[2]}")"); done
+  else
+    parts=("$file")
+  fi
+  for f in "${parts[@]}"; do
+    local dest="$MODELS_DIR/$(basename "$f")"
+    if [ -s "$dest" ]; then dim "have $(basename "$f")" >&2; continue; fi
+    info "downloading $repo/$f" >&2
+    curl -fL --retry 3 -C - --progress-bar "${auth[@]}" -o "$dest.part" \
+      "https://huggingface.co/$repo/resolve/main/$f" >&2 || { warn "download failed: $repo/$f (gated model? set HF_TOKEN)"; return 1; }
+    mv "$dest.part" "$dest"
+  done
+  basename "$file"
+}
+
+# hf_get REPO[:QUANT]: choose a file of a Hugging Face repo (by quant, or from a list), download
+hf_get() {
+  need_py
+  local spec="$1" repo quant files line
+  repo="${spec%%:*}" quant=""
+  [ "$repo" != "$spec" ] && quant="${spec#*:}"
+  files="$("$MODELS_PY" hf-files "$repo")" || die "can't read $repo on Hugging Face"
+  [ -n "$files" ] || die "no GGUF files in $repo"
+  if [ -n "$quant" ]; then
+    line="$(printf '%s\n' "$files" | grep -iF -- "$quant" | head -n1)"
+    [ -n "$line" ] || die "no file with '$quant' in $repo. Files: $(printf '%s\n' "$files" | cut -f1 | tr '\n' ' ')"
+  else
+    line="$(printf '%s\n' "$files" | while IFS=$'\t' read -r f size; do
+      printf '%-60s %8s  %s\t%s\n' "$f" "$(human_size "$size")" "$(fit_hint "$size")" "$f"
+    done | pick "$repo file")" || die "cancelled"
+    line="$(printf '%s' "$line" | cut -f2)"
+  fi
+  hf_download "$repo" "${line%%$'\t'*}"
+}
+
+ram_bytes() { awk '/^MemTotal:/ { print $2 * 1024 }' /proc/meminfo; }
+vram_bytes() { nvidia-smi --query-gpu=memory.total --format=csv,noheader,nounits 2>/dev/null | head -n1 | awk '{ print $1 * 1048576 }'; }
+
+fit_hint() { # fit_hint SIZE -> "fits the MX350" / "RAM ok" / "too big"
+  local size="$1" ram vram
+  ram="$(ram_bytes)" vram="$(vram_bytes)"
+  if [ -n "$vram" ] && [ "$size" -lt $((vram - 400 * 1048576)) ]; then echo "fits the GPU"
+  elif [ "$size" -lt $((ram * 55 / 100)) ]; then echo "fits RAM"
+  else echo "too big for $((ram / 1073741824)) GB RAM"; fi
+}
+
+# check_model ROLE VALUE: warn (or stop) when the model can't do the role's job; prints "ctx"
+check_model() {
+  local role="$1" value="$2" force="$3" path meta fim tools ctx size
+  path="$(model_path "$value")"
+  [ -s "$path" ] || die "model file missing: $path"
+  meta="$("$MODELS_PY" info "$path" 2>&1)" || die "not a usable GGUF file: $meta"
+  fim="$(sed -n 's/^autocomplete: *\([a-z]*\).*/\1/p' <<<"$meta")"
+  tools="$(sed -n 's/^tool calling: *\([a-z]*\).*/\1/p' <<<"$meta")"
+  ctx="$(sed -n 's/^trained ctx: *\([0-9]*\).*/\1/p' <<<"$meta")"
+  size="$(stat -Lc %s "$path")"
+  case "$role" in
+    fim | fim_cpu)
+      if [ "$fim" != yes ]; then
+        [ -n "$force" ] || die "$(basename "$path") has no FIM tokens: llama.vim's autocomplete needs a FIM model (Qwen2.5-Coder, StarCoder2, CodeGemma, DeepSeek-Coder …). --force uses it anyway"
+        warn "no FIM tokens: autocomplete will fail"
+      fi
+      local vram
+      vram="$(vram_bytes)"
+      if [ "$role" = fim ] && [ -n "$vram" ] && [ "$size" -gt $((vram - 400 * 1048576)) ]; then
+        warn "$(human_size "$size") doesn't fit the GPU's $(human_size "$vram") completely: part runs on the CPU, autocomplete gets slow"
+      fi
+      ;;
+    agent | code)
+      if [ "$tools" != yes ]; then
+        [ -n "$force" ] || die "$(basename "$path")'s chat template has no tool calling: OpenCode / Claude Code agents need it. --force uses it anyway"
+        warn "no tool calling in the chat template: agents won't be able to run commands"
+      fi
+      ;;
+  esac
+  local ram
+  ram="$(ram_bytes)"
+  if [ "$size" -gt $((ram * 60 / 100)) ]; then
+    warn "$(human_size "$size") is large for $(human_size "$ram") of RAM: expect swapping (MODELS_MAX=1 helps)"
+  fi
+  echo "${ctx:-0}"
+}
+
+model_list() {
+  local role var prefix val path ok
+  printf '%-8s %-44s %s\n' role model "used by"
+  for role in $ROLES; do
+    var="$(role_var "$role")" val="${!var}"
+    path="$(model_path "$val")"
+    ok=""
+    [ -s "$path" ] || ok="  ${_c_err}(missing)${_c_off}"
+    printf '%-8s %-44s %s%s\n' "$role" "$val" "$(role_desc "$role")" "$ok"
+  done
+  if [ -s "$LOCALAI_EXTRA" ]; then
+    echo
+    echo "your own models (router ids; localai model remove ID):"
+    awk '/^\[/ { id = substr($0, 2, length($0) - 2) } /^model *=/ { sub(/^model *= */, ""); printf "  %-16s %s\n", id, $0 }' "$LOCALAI_EXTRA"
+  fi
+  echo
+  dim "change: localai model use ROLE   find: localai model scan   download: localai model search"
+}
+
+restart_for() {
+  local svc
+  svc="$(role_service "$1")"
+  if [ "$(state "$svc")" = active ]; then
+    sc restart "$svc"
+    info "restarted ${svc%.service}"
+  else
+    dim "${svc%.service} isn't running: localai start"
+  fi
+}
+
+model_use() {
+  local role="" model="" ctx="" device="" force=""
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --ctx) ctx="$2"; shift 2 ;;
+      --device) device="$2"; shift 2 ;;
+      --force) force=1; shift ;;
+      -*) die "unknown option $1" ;;
+      *) if [ -z "$role" ]; then role="$1"; else model="$1"; fi; shift ;;
+    esac
+  done
+  if [ -z "$role" ]; then
+    role="$(for r in $ROLES; do printf '%-8s %s\t%s\n' "$r" "$(role_desc "$r")" "$r"; done | pick "role")" || die "cancelled"
+    role="$(cut -f2 <<<"$role")"
+  fi
+  role_prefix "$role" >/dev/null || die "role is one of: $ROLES"
+  local value
+  if [ -z "$model" ]; then
+    local rows line
+    rows="$(do_scan)"
+    line="$( { printf '%s\n' "$rows" | scan_lines "$role"
+      printf '%s\t%s\n' "⇣ search Hugging Face and download …" "@search"
+      printf '%s\t%s\n' "✎ type a path, ollama:NAME or hf:REPO:QUANT …" "@type"; } |
+      pick "$role model" "[ \"\$(echo {2} | cut -c1)\" = @ ] || \"$MODELS_PY\" info {2}")" || die "cancelled"
+    model="$(cut -f2 <<<"$line")"
+    case "$model" in
+      @search) model_search "" "$role"; return ;;
+      @type) read -rp "model: " model </dev/tty ;;
+    esac
+  fi
+  value="$(resolve_model "$role" "$model")" || die "can't use $model"
+  local trained var prefix
+  trained="$(check_model "$role" "$value" "$force")" || exit 1
+  var="$(role_var "$role")" prefix="$(role_prefix "$role")"
+  set_conf "$var" "$value"
+  info "$role -> $value"
+  # context: what you asked for, else the role's setting capped at what the model was trained for
+  if [ "$role" != fim_cpu ]; then
+    local cvar="${prefix}_CTX" cur
+    cur="${!cvar}"
+    if [ -n "$ctx" ]; then
+      set_conf "$cvar" "$ctx"; info "$cvar=$ctx"
+    elif [ "${trained:-0}" -gt 0 ] && [ "$cur" -gt "$trained" ]; then
+      set_conf "$cvar" "$trained"
+      warn "$cvar lowered from $cur to $trained (the model's trained context)"
+      [ "$role" = agent ] && [ "$trained" -lt 32768 ] && warn "OpenCode needs ~32k context: this model is too small for its agents"
+      [ "$role" = code ] && [ "$trained" -lt 110000 ] && warn "Claude Code needs >= 110k context: it will overflow before it compacts"
+    fi
+    if [ "$role" = agent ] || [ "$role" = chat ]; then
+      dim "OpenCode: set \"limit.context\" of local/qwen-$role in ~/.config/opencode/opencode.jsonc to ${ctx:-$( [ "${trained:-0}" -gt 0 ] && [ "$cur" -gt "$trained" ] && echo "$trained" || echo "$cur")}"
+    fi
+  fi
+  [ -n "$device" ] && { set_conf "${prefix}_DEVICE" "$device"; info "${prefix}_DEVICE=$device"; }
+  case "$role" in fim | fim_cpu) ;; *) dim "sampling settings in models.ini.in are tuned for Qwen; other families may want their own" ;; esac
+  restart_for "$role"
+}
+
+model_search() {
+  need_py
+  local text="${1:-}" role="${2:-}" repo line file what
+  [ -n "$text" ] || read -rp "search Hugging Face for (e.g. qwen coder, gemma, llama 8b): " text </dev/tty
+  [ -n "$text" ] || die "nothing to search"
+  local found
+  found="$("$MODELS_PY" hf-search "$text")" || die "Hugging Face search failed"
+  [ -n "$found" ] || die "no GGUF repositories for '$text'"
+  line="$(printf '%s\n' "$found" | awk -F'\t' '{ printf "%-58s %9s downloads  %s\t%s\n", $1, $2, $4, $1 }' | pick "repository")" || die "cancelled"
+  repo="$(cut -f2 <<<"$line")"
+  file="$(hf_get "$repo")" || exit 1
+  info "downloaded $file into $MODELS_DIR"
+  if [ -z "$role" ]; then
+    what="$( { for r in $ROLES; do printf 'use for %-8s %s\t%s\n' "$r" "$(role_desc "$r")" "$r"; done
+      printf '%s\t%s\n' "add as my own router model" "@add"
+      printf '%s\t%s\n' "nothing now" "@none"; } | pick "then")" || return 0
+    role="$(cut -f2 <<<"$what")"
+  fi
+  case "$role" in
+    @none) dim "later: localai model use ROLE $file" ;;
+    @add)
+      local id
+      id="$(basename "$file" .gguf | tr 'A-Z' 'a-z' | sed 's/-0*1-of-[0-9]*$//; s/[^a-z0-9._-]/-/g')"
+      read -rp "router id [$id]: " ans </dev/tty || true
+      model_add "${ans:-$id}" "$file"
+      ;;
+    *) model_use "$role" "$file" ;;
+  esac
+}
+
+model_add() {
+  local id="" model="" ctx="" device="none"
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --ctx) ctx="$2"; shift 2 ;;
+      --device) device="$2"; shift 2 ;;
+      -*) die "unknown option $1" ;;
+      *) if [ -z "$id" ]; then id="$1"; else model="$1"; fi; shift ;;
+    esac
+  done
+  [ -n "$id" ] || die "usage: localai model add ID [MODEL] [--ctx N] [--device none|intel|nvidia]"
+  [[ "$id" =~ ^[A-Za-z0-9._-]+$ ]] || die "the id may only have letters, digits, . _ -"
+  case "$id" in qwen-agent | qwen-chat | qwen-code) die "$id is a role: localai model use agent|chat|code" ;; esac
+  if [ -z "$model" ]; then
+    local line
+    line="$(do_scan | scan_lines chat | pick "model for $id" "\"$MODELS_PY\" info {2}")" || die "cancelled"
+    model="$(cut -f2 <<<"$line")"
+  fi
+  local value trained
+  value="$(resolve_model chat "$model")" || exit 1
+  trained="$(check_model chat "$value" "")" || exit 1
+  if [ -z "$ctx" ]; then
+    ctx=16384
+    [ "${trained:-0}" -gt 0 ] && [ "$trained" -lt "$ctx" ] && ctx="$trained"
+  fi
+  mkdir -p "$(dirname "$LOCALAI_EXTRA")"
+  model_remove "$id" quiet
+  cat >>"$LOCALAI_EXTRA" <<EOF
+
+[$id]
+model = $value
+ctx-size = $ctx
+device = $device
+n-gpu-layers = auto
+fit-target = $FIT_TARGET
+threads = $THREADS
+threads-batch = $THREADS_BATCH
+parallel = 1
+jinja = true
+flash-attn = on
+cache-type-k = $CACHE_TYPE
+cache-type-v = $CACHE_TYPE
+cache-reuse = 256
+sleep-idle-seconds = $IDLE_SECONDS
+EOF
+  info "added $id ($value, ctx $ctx) to $LOCALAI_EXTRA"
+  dim "Neovim: <leader>am lists it under the local router; browser chat: pick it at http://127.0.0.1:$ROUTER_PORT"
+  dim "OpenCode by hand: \"$id\": { \"name\": \"$id\", \"modelID\": \"$id\", \"limit\": { \"context\": $ctx, \"output\": 4096 } } under providers.local.models"
+  restart_for agent
+}
+
+model_remove() {
+  local id="$1" quiet="${2:-}"
+  [ -n "$id" ] || die "usage: localai model remove ID"
+  [ -f "$LOCALAI_EXTRA" ] || { [ -n "$quiet" ] || warn "no own models yet"; return 0; }
+  if ! grep -qx "\[$id\]" "$LOCALAI_EXTRA"; then
+    [ -n "$quiet" ] || warn "no own model $id"
+    return 0
+  fi
+  awk -v id="[$id]" '/^\[/ { skip = ($0 == id) } !skip' "$LOCALAI_EXTRA" | cat -s >"$LOCALAI_EXTRA.tmp" && mv "$LOCALAI_EXTRA.tmp" "$LOCALAI_EXTRA"
+  [ -n "$quiet" ] || { info "removed $id"; restart_for agent; }
+}
+
+cmd_model() {
+  local sub="${1:-list}"
+  [ $# -gt 0 ] && shift
+  case "$sub" in
+    list | ls) model_list ;;
+    scan | find) model_scan "$@" ;;
+    use | set) model_use "$@" ;;
+    search) model_search "$*" ;;
+    add) model_add "$@" ;;
+    remove | rm) model_remove "${1:-}" ;;
+    info)
+      need_py
+      [ -n "${1:-}" ] || die "usage: localai model info MODEL"
+      local p="$1"
+      [ -f "$p" ] || [[ "$p" == ollama:* ]] || p="$(model_path "$p")"
+      "$MODELS_PY" info "$p"
+      ;;
+    *) die "usage: localai model [list|scan|use|search|add|remove|info] (localai help)" ;;
+  esac
+}
+
+case "${1:-status}" in
+  start) cmd_start "${2:-dev}" ;;
+  stop) sc stop "$SOCK" "$FIM" "$ROUTER" && info "stopped" ;;
+  restart)
+    for s in "$ROUTER" "$FIM" "$SOCK"; do
+      if [ "$(state "$s")" = active ] || sc is-enabled --quiet "$s" 2>/dev/null; then sc restart "$s"; fi
+    done
+    info "restarted"
+    ;;
+  status) cmd_status ;;
+  logs)
+    case "${2:-router}" in
+      fim) journalctl --user -fu "$FIM" ;; router) journalctl --user -fu "$ROUTER" ;;
+      *) die "usage: localai logs [fim|router]" ;;
+    esac
+    ;;
+  models) cmd_models ;;
+  load | unload) cmd_load "$1" "${2:-}" ;;
+  devices) cmd_devices ;;
+  doctor) cmd_doctor ;;
+  gpu) cmd_gpu "${2:-}" ;;
+  bench) cmd_bench "${2:-agent}" ;;
+  pull) cmd_pull ;;
+  model | models-on-disk) shift; cmd_model "$@" ;;
+  uninstall)
+    shift
+    u="$HOME/.local/share/localai/uninstall.sh"
+    [ -f "$u" ] || die "no $u (installed by an older install.sh): run uninstall.sh from the zip"
+    exec bash "$u" "$@"
+    ;;
+  chat) xdg-open "http://127.0.0.1:$ROUTER_PORT" >/dev/null 2>&1 & ;;
+  -h | --help | help) sed -n '2,/^set -euo/p' "$0" | sed '$d' | sed 's/^# \{0,1\}//' ;;
+  *) die "unknown command '$1' (localai help)" ;;
+esac

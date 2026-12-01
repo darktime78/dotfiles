@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+# Unix-socket bridge to the router for the offline Claude Code container.
+# The container runs with --network none; this socket (mode 600, owned by you) is its only
+# way out, and it leads only to 127.0.0.1:$ROUTER_PORT on this machine.
+set -euo pipefail
+here="$(dirname "$(readlink -f "$0")")"
+# shellcheck source=localai-lib.sh
+. "$here/localai-lib.sh"
+load_conf
+need socat socat
+
+dir="$(dirname "$LLM_SOCKET")"
+mkdir -p "$dir"
+chmod 700 "$dir"
+info "bridge: $LLM_SOCKET -> 127.0.0.1:$ROUTER_PORT"
+exec socat "UNIX-LISTEN:$LLM_SOCKET,fork,mode=600,unlink-early,unlink-close" "TCP:127.0.0.1:$ROUTER_PORT"

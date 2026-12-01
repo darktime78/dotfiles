@@ -1,0 +1,88 @@
+# Template for the llama-server router presets. localai-router fills in the @VALUES@ from
+# localai.conf, drops these comment lines and writes $XDG_RUNTIME_DIR/localai/models.ini.
+#
+# Each [section] is a model id that clients ask for:
+#   OpenCode      -> local/qwen-agent, local/qwen-chat   (opencode.jsonc)
+#   Claude Code   -> qwen-code  (offline Docker container, docker/ + bin/claude-local)
+#   browser chat  -> pick the model in the web UI at http://127.0.0.1:8080
+#
+# Keys are llama-server long options without the leading "--".
+# Sampling follows Qwen's recommendations for Qwen3.5:
+#   non-thinking: temp 0.7, top-p 0.8, top-k 20, min-p 0
+#   thinking (precise coding): temp 0.6, top-p 0.95, top-k 20, min-p 0
+# presence-penalty stays 0 because a penalty for repeated tokens hurts code and tool-call JSON.
+version = 1
+
+[qwen-agent]
+model = @MODELS_DIR@/@AGENT_MODEL@
+ctx-size = @AGENT_CTX@
+device = @AGENT_DEVICE@
+n-gpu-layers = @AGENT_NGL@
+fit-target = @FIT_TARGET@
+threads = @THREADS@
+threads-batch = @THREADS_BATCH@
+parallel = 1
+jinja = true
+flash-attn = on
+cache-type-k = @CACHE_TYPE@
+cache-type-v = @CACHE_TYPE@
+cache-reuse = 256
+sleep-idle-seconds = @IDLE_SECONDS@
+chat-template-kwargs = {"enable_thinking":false}
+temp = 0.7
+top-p = 0.8
+top-k = 20
+min-p = 0.0
+presence-penalty = 0.0
+repeat-penalty = 1.0
+load-on-startup = true
+
+[qwen-chat]
+model = @MODELS_DIR@/@CHAT_MODEL@
+ctx-size = @CHAT_CTX@
+device = @CHAT_DEVICE@
+n-gpu-layers = @CHAT_NGL@
+fit-target = @FIT_TARGET@
+threads = @THREADS@
+threads-batch = @THREADS_BATCH@
+parallel = 1
+jinja = true
+flash-attn = on
+cache-type-k = @CACHE_TYPE@
+cache-type-v = @CACHE_TYPE@
+cache-reuse = 256
+sleep-idle-seconds = @IDLE_SECONDS@
+chat-template-kwargs = {"enable_thinking":true}
+temp = 0.6
+top-p = 0.95
+top-k = 20
+min-p = 0.0
+presence-penalty = 0.0
+repeat-penalty = 1.0
+
+# Claude Code in the offline container. Same 4B weights as qwen-agent by default, but a
+# 128K window: Claude Code assumes 200K for models it doesn't know and can only be told to
+# compact at 100K or later, so a smaller window would overflow before it compacts.
+# Qwen3.5 keeps a KV cache in only 1 of 4 layers, which makes this affordable in RAM.
+[qwen-code]
+model = @MODELS_DIR@/@CODE_MODEL@
+ctx-size = @CODE_CTX@
+device = @CODE_DEVICE@
+n-gpu-layers = @CODE_NGL@
+fit-target = @FIT_TARGET@
+threads = @THREADS@
+threads-batch = @THREADS_BATCH@
+parallel = 1
+jinja = true
+flash-attn = on
+cache-type-k = @CACHE_TYPE@
+cache-type-v = @CACHE_TYPE@
+cache-reuse = 256
+sleep-idle-seconds = @IDLE_SECONDS@
+chat-template-kwargs = {"enable_thinking":false}
+temp = 0.7
+top-p = 0.8
+top-k = 20
+min-p = 0.0
+presence-penalty = 0.0
+repeat-penalty = 1.0

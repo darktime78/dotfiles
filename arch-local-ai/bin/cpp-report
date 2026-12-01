@@ -1,0 +1,123 @@
+#!/usr/bin/env bash
+# cpp-report build|test|coverage|diff — short, model-friendly reports for OpenCode commands.
+# Used as !`~/.local/bin/cpp-report test` inside ~/.config/opencode/commands/*.md, so the
+# local model reads the result directly instead of spending tool calls (and minutes) on it.
+#
+# Uses CMakePresets.json when it has the preset (default "debug", CPP_PRESET=...),
+# otherwise a plain build directory (CPP_BUILD_DIR, default "build").
+set -uo pipefail
+
+mode="${1:-test}"
+LINES_MAX="${CPP_REPORT_LINES:-80}"
+PRESET="${CPP_PRESET:-debug}"
+BUILD_DIR="${CPP_BUILD_DIR:-build}"
+COVERAGE_INFO="${CPP_COVERAGE_INFO:-build/coverage/coverage.info}"
+
+has_preset() {
+  [ -f CMakePresets.json ] && command -v jq >/dev/null 2>&1 &&
+    jq -e --arg p "$1" --arg k "$2" '.[$k][]? | select(.name == $p)' CMakePresets.json >/dev/null 2>&1
+}
+
+configure() {
+  if has_preset "$PRESET" configurePresets; then
+    cmake --preset "$PRESET" >/dev/null 2>&1 || cmake --preset "$PRESET" 2>&1 | tail -n 30
+  elif [ ! -f "$BUILD_DIR/CMakeCache.txt" ]; then
+    cmake -S . -B "$BUILD_DIR" -DCMAKE_BUILD_TYPE=Debug -DCMAKE_EXPORT_COMPILE_COMMANDS=ON >/dev/null 2>&1 ||
+      cmake -S . -B "$BUILD_DIR" 2>&1 | tail -n 30
+  fi
+}
+
+build() {
+  configure
+  local out rc
+  if has_preset "$PRESET" buildPresets; then
+    out="$(cmake --build --preset "$PRESET" 2>&1)"
+  else
+    out="$(cmake --build "$BUILD_DIR" 2>&1)"
+  fi
+  rc=$?
+  if [ $rc -eq 0 ]; then
+    echo "BUILD OK"
+    printf '%s\n' "$out" | grep -E 'warning:' | sort -u | head -n 20
+    return 0
+  fi
+  echo "BUILD FAILED (exit $rc). First errors:"
+  # each error with two lines of context, duplicates removed
+  printf '%s\n' "$out" |
+    grep -E -A2 '(error|fatal error|undefined reference|multiple definition|ld returned)' |
+    awk '!seen[$0]++' | head -n "$LINES_MAX"
+  return $rc
+}
+
+run_tests() {
+  build >/tmp/cpp-report-build.$$ 2>&1
+  local rc=$?
+  if [ $rc -ne 0 ]; then
+    cat /tmp/cpp-report-build.$$
+    rm -f /tmp/cpp-report-build.$$
+    return $rc
+  fi
+  rm -f /tmp/cpp-report-build.$$
+  local out
+  if has_preset "$PRESET" testPresets; then
+    out="$(ctest --preset "$PRESET" --output-on-failure 2>&1)"
+  else
+    out="$(ctest --test-dir "$BUILD_DIR" --output-on-failure 2>&1)"
+  fi
+  rc=$?
+  if [ $rc -eq 0 ]; then
+    printf '%s\n' "$out" | grep -E 'tests passed|No tests were found' | tail -n 1
+    return 0
+  fi
+  echo "TESTS FAILED (exit $rc)"
+  printf '%s\n' "$out" | grep -E -A12 '^\[ RUN|Failure|FAILED|error:' |
+    grep -vE '^\[       OK|^--$' | awk '!seen[$0]++' | head -n "$LINES_MAX"
+  echo "--- summary"
+  printf '%s\n' "$out" | sed -n '/tests passed/,$p' | head -n 20
+  return $rc
+}
+
+coverage() {
+  if [ ! -f "$COVERAGE_INFO" ]; then
+    echo "No coverage report at $COVERAGE_INFO. In Neovim press <leader>tC (or: make coverage) first."
+    return 1
+  fi
+  # lcov: SF:<file>, DA:<line>,<hits>; list never-executed lines of project sources
+  awk -v max="$LINES_MAX" -v root="$PWD/" '
+    /^SF:/ { file = substr($0, 4); sub(root, "", file); next }
+    /^DA:/ {
+      split(substr($0, 4), a, ",")
+      if (a[2] == 0 && file !~ /(^|\/)(build|_deps|tests?)\//) { miss[file] = miss[file] " " a[1]; n++ }
+    }
+    END {
+      if (n == 0) { print "Every instrumented line is covered."; exit }
+      for (f in miss) {
+        print f ":"
+        m = split(miss[f], ls, " ")
+        for (i = 1; i <= m; i++) if (ls[i] != "") {
+          lineno = ls[i] + 0
+          if (++shown > max) { print "  ... more lines omitted"; exit }
+          printf "  %d: ", lineno
+          fflush()
+          system("sed -n " lineno "p \"" f "\"")
+        }
+      }
+    }' "$COVERAGE_INFO"
+}
+
+diff_report() {
+  git rev-parse --is-inside-work-tree >/dev/null 2>&1 || { echo "Not a git repository."; return 1; }
+  git --no-pager diff --stat HEAD
+  echo
+  git --no-pager diff -U3 --no-color HEAD | head -n "${CPP_DIFF_LINES:-400}"
+}
+
+case "$mode" in
+  build) build ;;
+  test) run_tests ;;
+  coverage) coverage ;;
+  diff) diff_report ;;
+  *) echo "usage: cpp-report build|test|coverage|diff" >&2; exit 2 ;;
+esac
+# commands read the text, not the exit code; keep OpenCode from treating a failing build as a shell error
+exit 0

@@ -21,7 +21,7 @@ The AI servers are **not** in the container. They stay on the host (arch-local-a
 On the host, with the updated arch-local-ai:
 
 ```sh
-cd arch-local-ai && ./install.sh          # adds and enables localai-ctl.service
+cd ~/.dotfiles/arch-local-ai && ./install.sh   # adds and enables localai-ctl.service
 localai status                            # shows a localai-ctl row with the socket
 ```
 

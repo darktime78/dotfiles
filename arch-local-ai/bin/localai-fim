@@ -1,0 +1,41 @@
+#!/usr/bin/env bash
+# Autocomplete (fill-in-the-middle) server for llama.vim.
+# Runs Qwen2.5-Coder-1.5B on the MX350 through Vulkan; falls back to the 0.5B model on the
+# CPU when the NVIDIA Vulkan device is missing (driver not loaded yet, or GPU switched off).
+set -euo pipefail
+here="$(dirname "$(readlink -f "$0")")"
+# shellcheck source=localai-lib.sh
+. "$here/localai-lib.sh"
+load_conf
+need llama-server llama-cpp
+
+dev="$(resolve_device "$FIM_DEVICE")"
+model="$(model_path "$FIM_MODEL")"
+ngl="$(ngl_for "$dev" "$FIM_NGL")"
+fit=(--fit-target "$FIT_TARGET")
+
+if [ "$dev" = none ]; then
+  ngl=0
+  fit=()
+  if [ -s "$(model_path "$FIM_MODEL_CPU")" ]; then
+    warn "no GPU for autocomplete (FIM_DEVICE=$FIM_DEVICE), using $FIM_MODEL_CPU on the CPU"
+    model="$(model_path "$FIM_MODEL_CPU")"
+  else
+    warn "no GPU for autocomplete, running $FIM_MODEL on the CPU (slow)"
+  fi
+fi
+[ -s "$model" ] || die "model not found: $model (localai pull, or pick one: localai model use fim)"
+
+devname="CPU"
+[ "$dev" = none ] || devname="$(vk_devices | awk -F'\t' -v d="$dev" '$1 == d {print $2}')"
+info "FIM: $(basename "$model") on $dev ${devname:+[$devname]} (ngl=$ngl) at 127.0.0.1:$FIM_PORT"
+exec llama-server \
+  --model "$model" \
+  --host 127.0.0.1 --port "$FIM_PORT" \
+  --device "$dev" --n-gpu-layers "$ngl" "${fit[@]}" \
+  --ctx-size "$FIM_CTX" \
+  --batch-size 512 --ubatch-size 512 \
+  --cache-reuse 256 \
+  --parallel 1 \
+  --threads "$FIM_THREADS" \
+  --no-webui

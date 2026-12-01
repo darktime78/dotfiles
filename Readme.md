@@ -76,6 +76,7 @@ install/   arch-disk.sh, arch-bootstrap.sh, packages/ (lists per system and prof
 tools/     make_bars.py, check_parity.py, sync_upstream.py, subrepo.sh
 docs/      keys.md, wine-games.md
 yubikey/   YubiKey scripts for Arch, macOS, Windows (also its own repository)
+arch-local-ai/  local Qwen for coding (autocomplete, OpenCode, offline Claude Code), own install.sh
 ```
 
 Each folder in `common/ linux/ wayland/ i3/ macos/` mirrors `$HOME`:
@@ -130,6 +131,21 @@ wine-game run homm3                            # or "homm3 (Wine)" in the launch
 
 Each game lives in `~/Games/NAME` with its own Wine prefix. Discs, patches, mods, window
 mode, Russian editions: [docs/wine-games.md](docs/wine-games.md).
+
+## Local AI (arch-local-ai)
+
+Local Qwen models for coding on the laptop (i7-1065G7, MX350): autocomplete in Neovim,
+OpenCode agents, chat, offline Claude Code in Docker, the control socket for the nvim-cpp
+container, `localai model` to pick or download other models. It has its own installer and
+isn't linked by `install.sh`:
+
+```sh
+cd arch-local-ai && ./install.sh        # packages, NVIDIA 580xx driver, models, services
+localai status                          # what is running
+localai uninstall                       # removes what it installed
+```
+
+Everything else: [arch-local-ai/README.md](arch-local-ai/README.md).
 
 ## YubiKey
 

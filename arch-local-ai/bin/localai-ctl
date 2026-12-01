@@ -1,0 +1,80 @@
+#!/usr/bin/env bash
+# Control socket for containers (the nvim-cpp Neovim container).
+#
+# Inside a container `localai` can't run systemctl, journalctl, nvidia-smi or llama-server.
+# The container's `localai` sends its arguments to this socket instead, and this script runs
+# the real `localai` here on the host, but only for the commands listed in allowed() below.
+# The socket is mode 600 in a mode 700 directory, so only your own user can use it.
+#
+#   localai-ctl          listen (localai-ctl.service)
+#   localai-ctl serve    answer one connection (started by socat for each client)
+set -euo pipefail
+here="$(dirname "$(readlink -f "$0")")"
+# shellcheck source=localai-lib.sh
+. "$here/localai-lib.sh"
+load_conf
+
+if [ "${1:-}" != serve ]; then
+  need socat socat
+  dir="$(dirname "$CTL_SOCKET")"
+  mkdir -p "$dir"
+  chmod 700 "$dir"
+  info "control socket: $CTL_SOCKET -> localai (allowlisted commands)"
+  # -t: keep streaming output after the client has sent its one line
+  exec socat -t 86400 "UNIX-LISTEN:$CTL_SOCKET,fork,mode=600,unlink-early,unlink-close" \
+    "EXEC:$here/localai-ctl serve"
+fi
+
+# ---------------------------------------------------------------- one request
+# The client sends one line: "COMMAND [ARG]". Everything else is refused.
+line=""
+IFS= read -r -t 5 -n 1000 line || true
+read -r -a a <<<"$line" || true
+cmd="${a[0]:-status}" arg="${a[1]:-}" n="${#a[@]}"
+
+allowed() {
+  case "$cmd" in
+    status | models | devices | doctor | help | stop | restart | chat) [ "$n" -le 1 ] ;;
+    start) [ "$n" -le 2 ] && [[ "${arg:-dev}" =~ ^(dev|battery)$ ]] ;;
+    load | unload) [ "$n" -eq 2 ] && [[ "$arg" =~ ^qwen-(agent|chat|code)$ ]] ;;
+    gpu) [ "$n" -le 2 ] && [[ "$arg" =~ ^(fim|intel|agent|all|off)?$ ]] ;;
+    logs) [ "$n" -le 2 ] && [[ "${arg:-router}" =~ ^(fim|router)$ ]] ;;
+    bench) [ "$n" -le 2 ] && [[ "${arg:-agent}" =~ ^(agent|chat|fim)$ ]] ;;
+    model) model_allowed ;;
+    *) return 1 ;;
+  esac
+}
+
+# localai model … without the interactive parts (no terminal here) and without downloads:
+#   model [list] | model scan [--tsv] [--all] | model info M | model use ROLE M | model add ID M
+#   | model remove ID      M = /path/x.gguf | name.gguf (in MODELS_DIR) | ollama:NAME:TAG | number
+model_allowed() {
+  local role_re='^(fim|fim_cpu|agent|chat|code)$' id_re='^[A-Za-z0-9._-]{1,64}$'
+  local model_re='^(/[A-Za-z0-9._/+@-]+\.gguf|[A-Za-z0-9._+-]+\.gguf|ollama:[A-Za-z0-9._:/-]+|[0-9]{1,4})$'
+  case "$arg" in
+    "" | list) [ "$n" -le 2 ] ;;
+    scan)
+      local w
+      for w in "${a[@]:2}"; do [[ "$w" =~ ^--(tsv|all)$ ]] || return 1; done
+      ;;
+    info) [ "$n" -eq 3 ] && [[ "${a[2]}" =~ $model_re ]] ;;
+    use) [ "$n" -eq 4 ] && [[ "${a[2]}" =~ $role_re ]] && [[ "${a[3]}" =~ $model_re ]] ;;
+    add) [ "$n" -eq 4 ] && [[ "${a[2]}" =~ $id_re ]] && [[ "${a[3]}" =~ $model_re ]] ;;
+    remove) [ "$n" -eq 3 ] && [[ "${a[2]}" =~ $id_re ]] ;;
+    *) return 1 ;;
+  esac
+}
+
+if ! allowed; then
+  printf 'localai: "%s" is not allowed from a container. Allowed: status models devices doctor\n' "$line"
+  printf '  start [dev|battery]  stop  restart  load|unload qwen-agent|qwen-chat|qwen-code\n'
+  printf '  gpu [fim|intel|agent|all|off]  logs [fim|router]  bench [agent|chat|fim]  chat\n'
+  printf '  model [list]  model scan [--tsv] [--all]  model info|use ROLE|add ID MODEL  model remove ID\n'
+  printf '  (model search and the pick-from-a-list form need a terminal: run them on the host)\n'
+  exit 0
+fi
+
+printf 'localai-ctl: localai %s\n' "${line:-status}" >&2 # goes to the journal
+args=("$cmd")
+[ "$n" -ge 2 ] && args+=("${a[@]:1}") # every word was checked by allowed()
+exec "$here/localai" "${args[@]}" 2>&1

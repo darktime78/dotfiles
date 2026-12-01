@@ -1,0 +1,12 @@
+[Unit]
+Description=Local AI: control socket for containers (nvim-cpp): allowlisted localai commands
+Documentation=file://%h/.config/localai/localai.conf
+
+[Service]
+Type=exec
+ExecStart=%h/.local/bin/localai-ctl
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target

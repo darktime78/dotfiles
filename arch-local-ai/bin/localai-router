@@ -1,0 +1,78 @@
+#!/usr/bin/env bash
+# One llama-server in router mode: loads qwen-agent / qwen-chat on demand
+# (OpenAI-compatible API + browser chat UI at http://127.0.0.1:$ROUTER_PORT).
+set -euo pipefail
+here="$(dirname "$(readlink -f "$0")")"
+# shellcheck source=localai-lib.sh
+. "$here/localai-lib.sh"
+load_conf
+need llama-server llama-cpp
+[ -r "$LOCALAI_TEMPLATE" ] || die "missing $LOCALAI_TEMPLATE (run install.sh)"
+
+agent_dev="$(resolve_device "$AGENT_DEVICE")"
+chat_dev="$(resolve_device "$CHAT_DEVICE")"
+agent_ngl="$(ngl_for "$agent_dev" "$AGENT_NGL")"
+chat_ngl="$(ngl_for "$chat_dev" "$CHAT_NGL")"
+code_dev="$(resolve_device "$CODE_DEVICE")"
+code_ngl="$(ngl_for "$code_dev" "$CODE_NGL")"
+
+agent_path="$(model_path "$AGENT_MODEL")"
+chat_path="$(model_path "$CHAT_MODEL")"
+code_path="$(model_path "$CODE_MODEL")"
+for f in "$agent_path" "$chat_path" "$code_path"; do
+  [ -s "$f" ] || warn "model file missing: $f (localai pull, or pick one: localai model use)"
+done
+
+out_dir="${XDG_RUNTIME_DIR:-/tmp}/localai"
+mkdir -p "$out_dir"
+out="$out_dir/models.ini"
+
+render() {
+  # model = @MODELS_DIR@/@AGENT_MODEL@ (also in older templates) -> the resolved path
+  grep -vE '^[[:space:]]*[#;]' "$LOCALAI_TEMPLATE" | sed \
+    -e "s|@MODELS_DIR@/@AGENT_MODEL@|$(sed_esc "$agent_path")|g" \
+    -e "s|@MODELS_DIR@/@CHAT_MODEL@|$(sed_esc "$chat_path")|g" \
+    -e "s|@MODELS_DIR@/@CODE_MODEL@|$(sed_esc "$code_path")|g" \
+    -e "s|@MODELS_DIR@|$MODELS_DIR|g" \
+    -e "s|@AGENT_MODEL@|$AGENT_MODEL|g" -e "s|@AGENT_CTX@|$AGENT_CTX|g" \
+    -e "s|@AGENT_DEVICE@|$agent_dev|g" -e "s|@AGENT_NGL@|$agent_ngl|g" \
+    -e "s|@CHAT_MODEL@|$CHAT_MODEL|g" -e "s|@CHAT_CTX@|$CHAT_CTX|g" \
+    -e "s|@CHAT_DEVICE@|$chat_dev|g" -e "s|@CHAT_NGL@|$chat_ngl|g" \
+    -e "s|@CODE_MODEL@|$CODE_MODEL|g" -e "s|@CODE_CTX@|$CODE_CTX|g" \
+    -e "s|@CODE_DEVICE@|$code_dev|g" -e "s|@CODE_NGL@|$code_ngl|g" \
+    -e "s|@THREADS@|$THREADS|g" -e "s|@THREADS_BATCH@|$THREADS_BATCH|g" \
+    -e "s|@CACHE_TYPE@|$CACHE_TYPE|g" -e "s|@IDLE_SECONDS@|$IDLE_SECONDS|g" \
+    -e "s|@FIT_TARGET@|$FIT_TARGET|g"
+}
+# your own models (localai model add): device names and model references resolved here
+render_extra() {
+  [ -r "$LOCALAI_EXTRA" ] || return 0
+  local line key val
+  echo
+  while IFS= read -r line || [ -n "$line" ]; do
+    case "$line" in
+      "" | "#"* | ";"*) continue ;;
+    esac
+    key="${line%%=*}" key="${key//[[:space:]]/}" val="${line#*=}" val="${val#"${val%%[![:space:]]*}"}"
+    case "$key" in
+      model) echo "model = $(model_path "$val")" ;;
+      device) echo "device = $(resolve_device "$val")" ;;
+      n-gpu-layers) echo "n-gpu-layers = $(ngl_for "$(resolve_device "${extra_dev:-none}")" "$val")" ;;
+      *) echo "$line" ;;
+    esac
+    [ "$key" = device ] && extra_dev="$val"
+    case "$line" in "["*) extra_dev=none ;; esac
+  done <"$LOCALAI_EXTRA"
+}
+
+{ render; render_extra; } >"$out"
+if grep -q '@[A-Z_]*@' "$out"; then
+  die "unfilled placeholder in $out: $(grep -o '@[A-Z_]*@' "$out" | sort -u | tr '\n' ' ')"
+fi
+
+info "router: agent on $agent_dev (ngl=$agent_ngl), chat on $chat_dev (ngl=$chat_ngl), max $MODELS_MAX loaded"
+info "presets: $out"
+exec llama-server \
+  --models-preset "$out" \
+  --models-max "$MODELS_MAX" \
+  --host 127.0.0.1 --port "$ROUTER_PORT"

@@ -1,0 +1,131 @@
+#!/usr/bin/env bash
+# claude-local — Claude Code on your local Qwen, in a container with no network.
+#
+#   claude-local [DIR] [-- CLAUDE_ARGS...]   start Claude Code in DIR (default: current dir)
+#   claude-local --yolo [DIR]                same, with --dangerously-skip-permissions
+#   claude-local -p "prompt" [DIR]           one-shot, print the answer (non-interactive)
+#   claude-local check                       prove the container has no internet + model works
+#   claude-local shell [DIR]                 bash in the container (same mounts)
+#   claude-local build [--no-cache]          build/rebuild the image (needs network once;
+#                                            CLAUDE_LOCAL_VERSION=stable|latest|2.x.y)
+#   claude-local reset                       forget Claude Code settings/sessions (config volume)
+#
+# What the container can touch:
+#   - DIR, mounted read-write at the same absolute path as on the host
+#   - its own config volume (claude-local-config): settings, sessions, trusted folders
+#   - the Unix socket to the local llama.cpp router — its only way out
+# It runs with --network none, no capabilities, no-new-privileges, your UID/GID.
+set -euo pipefail
+here="$(dirname "$(readlink -f "$0")")"
+# shellcheck source=localai-lib.sh
+. "$here/localai-lib.sh"
+load_conf
+
+IMAGE="${CLAUDE_LOCAL_IMAGE:-localai/claude-code-offline}"
+VOLUME="${CLAUDE_LOCAL_VOLUME:-claude-local-config}"
+CONTEXT="${CLAUDE_LOCAL_CONTEXT:-$HOME/.local/share/localai/docker}"
+MEMORY="${CLAUDE_LOCAL_MEMORY:-4g}" # the model runs on the host; this is for builds/tests
+
+# docker, or podman (rootless: keep your UID inside)
+if command -v docker >/dev/null 2>&1; then
+  ENGINE=docker USERNS=()
+elif command -v podman >/dev/null 2>&1; then
+  ENGINE=podman USERNS=(--userns=keep-id)
+else
+  die "neither docker nor podman found (install.sh --docker installs Docker)"
+fi
+
+cmd_build() {
+  [ "$(id -u)" -ne 0 ] || die "run as your normal user (in the docker group), not root: the image user gets your UID"
+  [ -f "$CONTEXT/Dockerfile" ] || die "no Dockerfile in $CONTEXT (run install.sh)"
+  local ctx report
+  ctx="$(mktemp -d)"
+  trap 'rm -rf "$ctx"' RETURN
+  cp -r "$CONTEXT"/. "$ctx/"
+  report="$(command -v cpp-report || echo "$here/cpp-report")"
+  [ -f "$report" ] || die "cpp-report not found"
+  cp "$report" "$ctx/cpp-report"
+  info "building $IMAGE (UID $(id -u), GID $(id -g))"
+  "$ENGINE" build "$@" \
+    --build-arg UID="$(id -u)" --build-arg GID="$(id -g)" \
+    --build-arg CLAUDE_CODE_VERSION="${CLAUDE_LOCAL_VERSION:-stable}" \
+    -t "$IMAGE" "$ctx"
+}
+
+ensure_ready() {
+  "$ENGINE" image inspect "$IMAGE" >/dev/null 2>&1 || die "image $IMAGE missing: run 'claude-local build'"
+  if [ ! -S "$LLM_SOCKET" ]; then
+    info "starting the local model services"
+    systemctl --user start localai-router.service localai-sock.service
+    for _ in $(seq 1 25); do [ -S "$LLM_SOCKET" ] && break; sleep 0.2; done
+    [ -S "$LLM_SOCKET" ] || die "socket $LLM_SOCKET did not appear (journalctl --user -u localai-sock)"
+  fi
+}
+
+run_container() { # run_container DIR TTY_FLAGS... -- CMD...
+  local dir="$1"
+  shift
+  local tty=()
+  while [ $# -gt 0 ] && [ "$1" != -- ]; do tty+=("$1"); shift; done
+  [ "${1:-}" = -- ] && shift
+  local name
+  name="claude-local-$(printf '%s' "$(basename "$dir")" | tr -c 'a-zA-Z0-9_.-' '-')-$$"
+  exec "$ENGINE" run --rm "${tty[@]}" "${USERNS[@]}" \
+    --name "$name" \
+    --network none \
+    --cap-drop ALL \
+    --security-opt no-new-privileges \
+    --pids-limit 1024 \
+    --memory "$MEMORY" \
+    --tmpfs /tmp:rw,exec,size=1g \
+    -v "$dir:$dir" -w "$dir" \
+    -v "$(dirname "$LLM_SOCKET"):/run/localai" \
+    -e LLM_SOCKET_IN="/run/localai/$(basename "$LLM_SOCKET")" \
+    -v "$VOLUME:/home/claude/.claude-config" \
+    -e TERM="${TERM:-xterm-256color}" -e COLORTERM="${COLORTERM:-}" \
+    "$IMAGE" "$@"
+}
+
+tty_flags() { if [ -t 0 ] && [ -t 1 ]; then echo "-it"; else echo "-i"; fi; }
+
+case "${1:-}" in
+  build) shift; cmd_build "$@"; exit ;;
+  reset)
+    "$ENGINE" volume rm "$VOLUME" && info "removed $VOLUME (settings and sessions)"
+    exit
+    ;;
+  check)
+    ensure_ready
+    run_container "$PWD" -i -- check
+    ;;
+  shell)
+    ensure_ready
+    dir="$(realpath "${2:-$PWD}")"
+    run_container "$dir" "$(tty_flags)" -- bash
+    ;;
+  -h | --help | help) sed -n '2,18p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+esac
+
+# claude-local [--yolo] [-p PROMPT] [DIR] [-- CLAUDE_ARGS...]
+claude_args=()
+dir="$PWD"
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --yolo) claude_args+=(--dangerously-skip-permissions); shift ;;
+    -p | --print) claude_args+=(-p "${2:?-p needs a prompt}"); shift 2 ;;
+    --) shift; claude_args+=("$@"); break ;;
+    *)
+      [ -d "$1" ] || die "not a directory: $1"
+      dir="$1"
+      shift
+      ;;
+  esac
+done
+dir="$(realpath "$dir")"
+case "$dir" in
+  / | "$HOME") die "refusing to mount $dir; point claude-local at a project directory" ;;
+esac
+
+ensure_ready
+info "Claude Code in $dir — no network, model: qwen-code via $(basename "$LLM_SOCKET")"
+run_container "$dir" "$(tty_flags)" -- claude "${claude_args[@]}"

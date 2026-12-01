@@ -1,0 +1,95 @@
+// ~/.config/opencode/opencode.jsonc — OpenCode v2 with local Qwen through llama.cpp
+//
+// Models come from the llama-server router (localai-router, port 8080):
+//   local/qwen-agent  Qwen3.5-4B, no thinking, tool calling -> build / plan / tester
+//   local/qwen-chat   Qwen3.5-9B, thinking on, no tools     -> chat
+// Switch agents in the TUI with Tab; switch models with /models.
+{
+  "$schema": "https://opencode.ai/config.json",
+
+  "model": "local/qwen-agent",
+  "default_agent": "build",
+
+  "providers": {
+    "local": {
+      "name": "Local Qwen (llama.cpp)",
+      "package": "@opencode/ai/providers/openai-compatible",
+      "settings": {
+        "baseURL": "http://127.0.0.1:8080/v1"
+      },
+      "models": {
+        "qwen-agent": {
+          "name": "Qwen3.5 4B · agent (local)",
+          "modelID": "qwen-agent",
+          "capabilities": { "tools": true, "input": ["text"], "output": ["text"] },
+          // must match AGENT_CTX in ~/.config/localai/localai.conf
+          "limit": { "context": 32768, "output": 8192 }
+        },
+        "qwen-chat": {
+          "name": "Qwen3.5 9B · chat, thinking (local)",
+          "modelID": "qwen-chat",
+          "capabilities": {
+            "tools": true,
+            "reasoning": { "supported": true },
+            "input": ["text"],
+            "output": ["text"]
+          },
+          // must match CHAT_CTX
+          "limit": { "context": 16384, "output": 6144 }
+        }
+      }
+    }
+  },
+
+  // Later rules win. Builds, tests and read-only git run without asking;
+  // anything else asks (opencode.nvim shows the prompt inside Neovim).
+  "permissions": [
+    { "action": "shell", "resource": "*", "effect": "ask" },
+    { "action": "shell", "resource": "cmake *", "effect": "allow" },
+    { "action": "shell", "resource": "ctest *", "effect": "allow" },
+    { "action": "shell", "resource": "ninja *", "effect": "allow" },
+    { "action": "shell", "resource": "make *", "effect": "allow" },
+    { "action": "shell", "resource": "~/.local/bin/cpp-report *", "effect": "allow" },
+    { "action": "shell", "resource": "cpp-report *", "effect": "allow" },
+    { "action": "shell", "resource": "~/.local/bin/dupes-report*", "effect": "allow" },
+    { "action": "shell", "resource": "dupes-report*", "effect": "allow" },
+    { "action": "shell", "resource": "fclones group *", "effect": "allow" },
+    { "action": "shell", "resource": "clang-format *", "effect": "allow" },
+    { "action": "shell", "resource": "git status*", "effect": "allow" },
+    { "action": "shell", "resource": "git diff*", "effect": "allow" },
+    { "action": "shell", "resource": "git log*", "effect": "allow" },
+    { "action": "shell", "resource": "git show*", "effect": "allow" },
+    { "action": "shell", "resource": "ls *", "effect": "allow" },
+    { "action": "shell", "resource": "rg *", "effect": "allow" },
+    { "action": "shell", "resource": "rm -rf *", "effect": "deny" },
+    { "action": "shell", "resource": "git push*", "effect": "deny" },
+    { "action": "shell", "resource": "git reset --hard*", "effect": "deny" },
+    { "action": "shell", "resource": "sudo *", "effect": "deny" }
+  ],
+
+  "agents": {
+    // Talk about code, design, C++ questions. Can read the project, can't change it.
+    // No tools to call means a much shorter prompt, so the 9B model answers sooner.
+    "chat": {
+      "description": "Chat about code and C++ with the 9B thinking model; reads files, never edits",
+      "mode": "primary",
+      "model": "local/qwen-chat",
+      "color": "#6c71c4",
+      "system": "You are a senior C++ engineer pairing with the user. Answer directly and concisely. Prefer modern C++ (C++20), the standard library and RAII. When you show code, show only the relevant part. If you are unsure, say so instead of guessing. You cannot edit files in this mode; tell the user to switch to the build agent (Tab) for changes.",
+      "permissions": [
+        { "action": "edit", "resource": "*", "effect": "deny" },
+        { "action": "shell", "resource": "*", "effect": "deny" },
+        { "action": "subagent", "resource": "*", "effect": "deny" }
+      ]
+    },
+
+    // Called by build (@tester) or by /test: builds, runs GoogleTest, fixes what fails.
+    "tester": {
+      "description": "Builds the CMake project, runs the GoogleTest suite and fixes failing tests",
+      "mode": "subagent",
+      "model": "local/qwen-agent",
+      "steps": 25,
+      "system": "You fix failing C++ tests. Loop: run `~/.local/bin/cpp-report test`, read the first failure, open only the files involved, make the smallest correct fix in the code under test (change a test only if the test itself is wrong), then run the report again. Stop when it prints 'tests passed' or after three attempts on the same failure, and summarise what you changed and what still fails."
+    }
+  }
+}

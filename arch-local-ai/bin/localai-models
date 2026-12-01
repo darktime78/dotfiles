@@ -1,0 +1,387 @@
+#!/usr/bin/env python3
+"""localai-models: find GGUF models on this computer, read what they can do, search Hugging Face.
+
+Used by `localai model …`; prints tab-separated lines for the shell script.
+
+  localai-models scan [--all] [DIR ...]     models on disk: TSV, one per line (see FIELDS)
+  localai-models info FILE                  metadata of one GGUF file, human readable
+  localai-models ollama NAME[:TAG]          path of an Ollama model's GGUF blob
+  localai-models hf-search TEXT [--fim]     GGUF repositories on Hugging Face (TSV)
+  localai-models hf-files REPO              GGUF files of a repository with sizes (TSV)
+
+Places searched by scan: $MODELS_DIR, llama.cpp's cache (-hf downloads), the Hugging Face
+cache, Ollama (user and system service), LM Studio, GPT4All, Jan, ~/models, ~/Downloads,
+$MODEL_SEARCH_DIRS (colon-separated), the DIRs given; --all walks all of $HOME, /mnt, /media,
+/opt, /srv and /data. Metadata is cached in ~/.cache/localai/gguf-meta.json.
+"""
+import json
+import os
+import struct
+import sys
+import urllib.parse
+import urllib.request
+
+FIELDS = ["path", "size", "name", "arch", "params", "quant", "ctx", "fim", "tools", "think", "source"]
+HOME = os.path.expanduser("~")
+CACHE = os.path.join(os.environ.get("XDG_CACHE_HOME", os.path.join(HOME, ".cache")), "localai", "gguf-meta.json")
+
+# llama.cpp file types (general.file_type)
+FTYPES = {
+    0: "F32", 1: "F16", 2: "Q4_0", 3: "Q4_1", 7: "Q8_0", 8: "Q5_0", 9: "Q5_1", 10: "Q2_K",
+    11: "Q3_K_S", 12: "Q3_K_M", 13: "Q3_K_L", 14: "Q4_K_S", 15: "Q4_K_M", 16: "Q5_K_S",
+    17: "Q5_K_M", 18: "Q6_K", 19: "IQ2_XXS", 20: "IQ2_XS", 21: "Q2_K_S", 22: "IQ3_XS",
+    23: "IQ3_XXS", 24: "IQ1_S", 25: "IQ4_NL", 26: "IQ3_S", 27: "IQ3_M", 28: "IQ2_S",
+    29: "IQ2_M", 30: "IQ4_XS", 31: "IQ1_M", 32: "BF16", 36: "TQ1_0", 37: "TQ2_0", 38: "MXFP4",
+}
+FIM_TOKENS = {"<|fim_prefix|>", "<fim_prefix>", "<|fim▁begin|>", "<PRE>", "<｜fim▁begin｜>", "[PREFIX]"}
+
+# ----------------------------------------------------------------------------- GGUF reader
+
+
+class GGUF:
+    """Reads the key/value metadata of a GGUF file (not the tensors)."""
+
+    SCALAR = {0: "<B", 1: "<b", 2: "<H", 3: "<h", 4: "<I", 5: "<i", 6: "<f", 7: "<?", 10: "<Q", 11: "<q", 12: "<d"}
+
+    def __init__(self, path):
+        self.f = open(path, "rb")
+        if self.f.read(4) != b"GGUF":
+            raise ValueError("not a GGUF file")
+        self.version = self.u32()
+        if self.version < 2:
+            raise ValueError("GGUF v1 is not supported")
+        self.n_tensors = self.u64()
+        self.n_kv = self.u64()
+
+    def u32(self):
+        return struct.unpack("<I", self.f.read(4))[0]
+
+    def u64(self):
+        return struct.unpack("<Q", self.f.read(8))[0]
+
+    def string(self):
+        n = self.u64()
+        return self.f.read(n).decode("utf-8", "replace")
+
+    def value(self, t, keep):
+        if t in self.SCALAR:
+            fmt = self.SCALAR[t]
+            return struct.unpack(fmt, self.f.read(struct.calcsize(fmt)))[0]
+        if t == 8:
+            return self.string()
+        if t == 9:
+            et, n = self.u32(), self.u64()
+            if et in self.SCALAR and not keep:
+                self.f.seek(n * struct.calcsize(self.SCALAR[et]), 1)
+                return n
+            items = [self.value(et, keep) for _ in range(n)]
+            return items if keep else n
+        raise ValueError("unknown GGUF value type %d" % t)
+
+    def metadata(self):
+        meta = {}
+        for _ in range(self.n_kv):
+            key = self.string()
+            t = self.u32()
+            # the token list is only needed to spot FIM tokens; other arrays are skipped
+            keep = key == "tokenizer.ggml.tokens"
+            v = self.value(t, keep)
+            if keep:
+                meta["fim_in_vocab"] = any(tok in FIM_TOKENS for tok in v)
+                meta["vocab_size"] = len(v)
+            else:
+                meta[key] = v
+        self.f.close()
+        return meta
+
+
+def describe(path):
+    """Short facts about a model file (dict with FIELDS minus path/size/source)."""
+    m = GGUF(path).metadata()
+    arch = m.get("general.architecture", "?")
+    tmpl = m.get("tokenizer.chat_template", "") or ""
+    fim = (
+        any(k in m for k in ("tokenizer.ggml.fim_pre_token_id", "tokenizer.ggml.prefix_token_id"))
+        or m.get("fim_in_vocab", False)
+    )
+    params = m.get("general.size_label") or ""
+    if not params:
+        # older files: guess from the name
+        for part in os.path.basename(path).replace("_", "-").split("-"):
+            p = part.upper()
+            if p[:-1].replace(".", "").isdigit() and p.endswith(("B", "M")):
+                params = p
+                break
+    quant = FTYPES.get(m.get("general.file_type"), "")
+    if not quant:
+        base = os.path.basename(path).upper()
+        for q in sorted(FTYPES.values(), key=len, reverse=True):
+            if q in base:
+                quant = q
+                break
+    return {
+        "name": m.get("general.name") or os.path.splitext(os.path.basename(path))[0],
+        "arch": arch,
+        "params": params,
+        "quant": quant,
+        "ctx": str(m.get(arch + ".context_length", "")),
+        "fim": "1" if fim else "0",
+        # chat template that knows about tools -> usable for agents (OpenCode, Claude Code)
+        "tools": "1" if ("tools" in tmpl or "tool_call" in tmpl) else "0",
+        "think": "1" if ("<think>" in tmpl or "enable_thinking" in tmpl or "reasoning" in tmpl) else "0",
+        "projector": arch == "clip" or m.get("general.type") == "mmproj",
+    }
+
+
+# ----------------------------------------------------------------------------- scanning
+
+
+def ollama_roots():
+    roots = []
+    if os.environ.get("OLLAMA_MODELS"):
+        roots.append(os.environ["OLLAMA_MODELS"])
+    roots += [
+        os.path.join(HOME, ".ollama/models"),
+        "/var/lib/ollama/.ollama/models",  # Arch ollama package
+        "/var/lib/ollama/models",
+        "/usr/share/ollama/.ollama/models",  # ollama.com install script
+    ]
+    return [r for r in dict.fromkeys(roots) if os.path.isdir(r)]
+
+
+def ollama_models():
+    """(name:tag, blob path) of the GGUF layer of every Ollama model"""
+    out = []
+    for root in ollama_roots():
+        manifests = os.path.join(root, "manifests")
+        for dirpath, _, files in os.walk(manifests):
+            for tag in files:
+                mpath = os.path.join(dirpath, tag)
+                try:
+                    with open(mpath) as fh:
+                        man = json.load(fh)
+                except (OSError, ValueError):
+                    continue
+                rel = os.path.relpath(dirpath, manifests).split(os.sep)
+                # registry.ollama.ai/library/qwen2.5-coder -> qwen2.5-coder; others keep user/
+                name = rel[-1] if len(rel) >= 3 and rel[-2] == "library" else "/".join(rel[1:])
+                for layer in man.get("layers", []):
+                    if layer.get("mediaType") == "application/vnd.ollama.image.model":
+                        blob = os.path.join(root, "blobs", layer["digest"].replace(":", "-"))
+                        if os.path.isfile(blob):
+                            out.append(("%s:%s" % (name, tag), blob))
+    return out
+
+
+def standard_dirs(models_dir):
+    dirs = [
+        (models_dir, "localai"),
+        (os.path.join(HOME, ".cache/llama.cpp"), "llama.cpp"),
+        (os.environ.get("HF_HUB_CACHE") or os.path.join(os.environ.get("HF_HOME", os.path.join(HOME, ".cache/huggingface")), "hub"), "hf-cache"),
+        (os.path.join(HOME, ".lmstudio/models"), "lm-studio"),
+        (os.path.join(HOME, ".cache/lm-studio/models"), "lm-studio"),
+        (os.path.join(HOME, ".local/share/nomic.ai/GPT4All"), "gpt4all"),
+        (os.path.join(HOME, "jan/models"), "jan"),
+        (os.path.join(HOME, ".local/share/Jan/data/models"), "jan"),
+        (os.path.join(HOME, "models"), "home"),
+        (os.path.join(HOME, "Models"), "home"),
+        (os.path.join(HOME, "Downloads"), "downloads"),
+    ]
+    for d in filter(None, os.environ.get("MODEL_SEARCH_DIRS", "").split(":")):
+        dirs.append((os.path.expanduser(d), "custom"))
+    return dirs
+
+
+SKIP_DIRS = {".git", "node_modules", "__pycache__", ".venv", "venv", "proc", "sys", ".npm", ".cargo", ".rustup", "site-packages", "blobs"}
+
+
+def walk_gguf(top, max_depth=8):
+    top = os.path.abspath(top)
+    base_depth = top.rstrip(os.sep).count(os.sep)
+    for dirpath, dirs, files in os.walk(top, followlinks=True):
+        depth = dirpath.count(os.sep) - base_depth
+        dirs[:] = [d for d in dirs if d not in SKIP_DIRS and not (d.startswith(".") and depth == 0 and top == HOME and d not in (".cache", ".lmstudio", ".local", ".ollama"))]
+        if depth >= max_depth:
+            dirs[:] = []
+        for f in files:
+            if f.lower().endswith(".gguf"):
+                yield os.path.join(dirpath, f)
+
+
+def load_cache():
+    try:
+        with open(CACHE) as fh:
+            return json.load(fh)
+    except (OSError, ValueError):
+        return {}
+
+
+def save_cache(cache):
+    os.makedirs(os.path.dirname(CACHE), exist_ok=True)
+    tmp = CACHE + ".tmp"
+    with open(tmp, "w") as fh:
+        json.dump(cache, fh)
+    os.replace(tmp, CACHE)
+
+
+def cmd_scan(args):
+    models_dir = os.environ.get("MODELS_DIR", os.path.join(HOME, ".local/share/localai/models"))
+    everything = "--all" in args
+    extra = [a for a in args if not a.startswith("--")]
+    found = {}  # real path -> (shown path, source)
+
+    def add(path, source):
+        try:
+            real = os.path.realpath(path)
+        except OSError:
+            return
+        base = os.path.basename(path)
+        # second and later parts of split models are loaded through the first one
+        if "-of-" in base and "-00001-of-" not in base:
+            return
+        if real not in found:
+            found[real] = (path, source)
+
+    for d, src in standard_dirs(models_dir):
+        if os.path.isdir(d):
+            for p in walk_gguf(d):
+                add(p, src)
+    for d in extra:
+        for p in walk_gguf(os.path.expanduser(d), 12):
+            add(p, "custom")
+    if everything:
+        for d in [HOME, "/mnt", "/media", "/opt", "/srv", "/data"]:
+            if os.path.isdir(d):
+                for p in walk_gguf(d, 12):
+                    add(p, "disk")
+    for name, blob in ollama_models():
+        real = os.path.realpath(blob)
+        found[real] = ("ollama:" + name, "ollama")
+    unreadable = [r for r in ollama_roots() if not os.access(os.path.join(r, "blobs"), os.R_OK)]
+
+    cache = load_cache()
+    rows = []
+    for real, (shown, source) in found.items():
+        try:
+            st = os.stat(real)
+        except OSError:
+            continue
+        key = "%s|%d|%d" % (real, st.st_size, int(st.st_mtime))
+        info = cache.get(key)
+        if info is None:
+            try:
+                info = describe(real)
+            except Exception as e:  # damaged or unreadable file: still list it
+                info = {"name": os.path.basename(real), "arch": "?", "params": "", "quant": "", "ctx": "", "fim": "0", "tools": "0", "think": "0", "projector": False, "error": str(e)}
+            cache[key] = info
+        if info.get("projector"):
+            continue  # vision projector files (mmproj) are not models on their own
+        row = dict(info, path=shown if shown.startswith("ollama:") else real, size=str(st.st_size), source=source)
+        rows.append(row)
+    save_cache(cache)
+    rows.sort(key=lambda r: (r["source"] != "localai", r["name"].lower()))
+    for r in rows:
+        print("\t".join(str(r.get(f, "")).replace("\t", " ") for f in FIELDS))
+    for r in unreadable:
+        print("# no permission to read %s/blobs (system Ollama): run with sudo or add yourself to the ollama group" % r, file=sys.stderr)
+
+
+def human(n):
+    n = float(n)
+    for unit in ("B", "KB", "MB", "GB", "TB"):
+        if n < 1024 or unit == "TB":
+            return ("%.1f %s" % (n, unit)) if unit in ("GB", "TB") else ("%d %s" % (n, unit))
+        n /= 1024
+
+
+def cmd_info(args):
+    path = resolve(args[0])
+    d = describe(path)
+    yes = lambda v: "yes" if v == "1" else "no"
+    print("file:          %s" % path)
+    print("size:          %s" % human(os.path.getsize(path)))
+    print("name:          %s" % d["name"])
+    print("architecture:  %s" % d["arch"])
+    print("parameters:    %s" % (d["params"] or "?"))
+    print("quantization:  %s" % (d["quant"] or "?"))
+    print("trained ctx:   %s tokens" % (d["ctx"] or "?"))
+    print("autocomplete:  %s  (FIM tokens: needed for the fim role / llama.vim)" % yes(d["fim"]))
+    print("tool calling:  %s  (chat template knows tools: needed for agents)" % yes(d["tools"]))
+    print("thinking:      %s" % yes(d["think"]))
+
+
+def resolve(name):
+    if name.startswith("ollama:"):
+        return cmd_ollama([name[7:]], quiet=True)
+    return os.path.realpath(os.path.expanduser(name))
+
+
+def cmd_ollama(args, quiet=False):
+    want = args[0]
+    if ":" not in want:
+        want += ":latest"
+    for name, blob in ollama_models():
+        if name == want or name.split("/")[-1] == want:
+            if quiet:
+                return blob
+            print(blob)
+            return blob
+    sys.exit("no Ollama model %s (ollama list)" % want)
+
+
+# ----------------------------------------------------------------------------- Hugging Face
+
+
+def hf_get(path, query=None):
+    url = "https://huggingface.co/api/" + path
+    if query:
+        url += "?" + urllib.parse.urlencode(query, doseq=True)
+    req = urllib.request.Request(url, headers={"User-Agent": "localai-models"})
+    token = os.environ.get("HF_TOKEN")
+    if token:
+        req.add_header("Authorization", "Bearer " + token)
+    with urllib.request.urlopen(req, timeout=20) as r:
+        return json.load(r)
+
+
+def cmd_hf_search(args):
+    text = " ".join(a for a in args if not a.startswith("--"))
+    repos = hf_get("models", {"search": text, "filter": "gguf", "sort": "downloads", "direction": "-1", "limit": "40"})
+    for r in repos:
+        rid = r.get("id") or r.get("modelId")
+        tags = r.get("tags", [])
+        if "--fim" in args and not any(k in rid.lower() for k in ("coder", "code", "fim", "starcoder")):
+            continue
+        print("\t".join([rid, str(r.get("downloads", 0)), str(r.get("likes", 0)), r.get("lastModified", "")[:10], ",".join(t for t in tags if t in ("conversational", "text-generation"))]))
+
+
+def cmd_hf_files(args):
+    repo = args[0]
+    data = hf_get("models/" + repo, {"blobs": "true"})
+    for s in data.get("siblings", []):
+        f = s.get("rfilename", "")
+        if not f.lower().endswith(".gguf") or "mmproj" in f.lower():
+            continue
+        if "-of-" in f and "-00001-of-" not in f:
+            continue
+        size = s.get("size") or (s.get("lfs") or {}).get("size") or 0
+        print("%s\t%d" % (f, size))
+
+
+def main():
+    if len(sys.argv) < 2 or sys.argv[1] in ("-h", "--help"):
+        print(__doc__)
+        return
+    cmd, args = sys.argv[1], sys.argv[2:]
+    try:
+        {"scan": cmd_scan, "info": cmd_info, "ollama": cmd_ollama, "hf-search": cmd_hf_search, "hf-files": cmd_hf_files}[cmd](args)
+    except KeyError:
+        sys.exit("unknown command " + cmd)
+    except (OSError, ValueError) as e:
+        sys.exit("error: %s" % e)
+    except KeyboardInterrupt:
+        sys.exit(130)
+
+
+if __name__ == "__main__":
+    main()

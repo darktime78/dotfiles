@@ -1,0 +1,16 @@
+[Unit]
+Description=Local AI: llama.cpp router (Qwen3.5 agent + chat for OpenCode and the web UI)
+Documentation=file://%h/.config/localai/localai.conf
+
+[Service]
+Type=exec
+ExecStart=%h/.local/bin/localai-router
+Restart=on-failure
+RestartSec=10
+Nice=5
+# soft cap: above this the kernel reclaims the router's memory first instead of
+# freezing the desktop (16 GB machine: 9B model ~6 GB + cache + page cache)
+MemoryHigh=11G
+
+[Install]
+WantedBy=default.target

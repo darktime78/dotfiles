@@ -1,0 +1,70 @@
+#!/usr/bin/env bash
+# dupes-report [DIR...] — find duplicate files with fclones and print a short summary.
+#
+# The full report is saved to ~/.cache/dupes/report.json; fclones remove / move / link can
+# act on it later. The summary lists the groups that waste the most space, so a small local
+# model (OpenCode /dupes) can read it without blowing its context.
+#
+#   DUPES_MIN=1MiB   ignore files smaller than this (default 1MiB)
+#   DUPES_TOP=25     number of groups in the summary
+set -uo pipefail
+
+dirs=("$@")
+[ ${#dirs[@]} -gt 0 ] || dirs=("$HOME")
+MIN="${DUPES_MIN:-1MiB}"
+TOP="${DUPES_TOP:-25}"
+out_dir="${XDG_CACHE_HOME:-$HOME/.cache}/dupes"
+report="$out_dir/report.json"
+errlog="$out_dir/fclones.log"
+
+command -v fclones >/dev/null 2>&1 || { echo "fclones is not installed: sudo pacman -S fclones"; exit 0; }
+command -v jq >/dev/null 2>&1 || { echo "jq is not installed: sudo pacman -S jq"; exit 0; }
+
+# duplicates under system folders belong to packages; deleting them breaks the system
+for d in "${dirs[@]}"; do
+  [ -d "$d" ] || { echo "not a folder: $d"; exit 0; }
+  case "$(realpath -m "$d")" in
+    / | /usr | /usr/* | /etc | /etc/* | /boot | /boot/* | /var/lib | /var/lib/* | /proc* | /sys* | /dev* | /run*)
+      echo "refusing to scan system folder $d (pick your own data, e.g. ~/Downloads ~/Pictures /mnt/disk)"
+      exit 0
+      ;;
+  esac
+done
+
+mkdir -p "$out_dir"
+echo "scanning: ${dirs[*]}  (files >= $MIN; skipping .git, node_modules, .cache, build dirs)"
+if ! fclones group "${dirs[@]}" --min "$MIN" --format json -o "$report" \
+  --exclude '**/.git/**' '**/node_modules/**' '**/.cache/**' '**/build/**' '**/_deps/**' \
+  2>"$errlog"; then
+  echo "fclones failed:"
+  tail -n 20 "$errlog"
+  exit 0
+fi
+
+# summary: totals, then the groups that waste the most space (size × extra copies)
+summary='
+  def human:
+    if . >= 1073741824 then "\((. / 1073741824 * 10 | floor) / 10) GiB"
+    elif . >= 1048576 then "\((. / 1048576 * 10 | floor) / 10) MiB"
+    else "\(. / 1024 | floor) KiB" end;
+  def waste: .file_len * ((.files | length) - 1);
+  (.groups // []) as $g
+  | "duplicate groups: \($g | length), extra copies: \($g | map((.files | length) - 1) | add // 0), reclaimable: \($g | map(waste) | add // 0 | human)",
+    "",
+    ($g | sort_by(- waste) | .[:$top][]
+      | "\(waste | human) wasted: \(.files | length) copies of \(.file_len | human)",
+        (.files[] | "    " + .))
+'
+if jq -e 'has("groups")' "$report" >/dev/null 2>&1 && jq -r --argjson top "$TOP" "$summary" "$report" 2>/dev/null; then
+  :
+else
+  # unknown JSON layout (different fclones version): show the plain report instead
+  fclones group "${dirs[@]}" --min "$MIN" \
+    --exclude '**/.git/**' '**/node_modules/**' '**/.cache/**' '**/build/**' '**/_deps/**' \
+    2>/dev/null | head -n 150
+fi
+
+echo
+echo "full report: $report"
+echo "preview a cleanup (moves duplicates, keeps one copy):"
+echo "  fclones move ~/dupes-trash --dry-run < $report"

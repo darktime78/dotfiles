@@ -1,0 +1,14 @@
+[Unit]
+Description=Local AI: llama.cpp autocomplete server (Qwen2.5-Coder FIM on the MX350)
+Documentation=file://%h/.config/localai/localai.conf
+
+[Service]
+Type=exec
+ExecStart=%h/.local/bin/localai-fim
+Restart=on-failure
+RestartSec=10
+# compilers and the editor stay ahead of the model
+Nice=5
+
+[Install]
+WantedBy=default.target
