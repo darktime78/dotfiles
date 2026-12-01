@@ -23,7 +23,8 @@ Why this split:
 ## Install
 
 ```sh
-cd ~/.dotfiles/arch-local-ai    # in the dotfiles repo (from a zip: unzip arch-local-ai.zip && cd arch-local-ai)
+git clone https://github.com/darktime78/arch-local-ai && cd arch-local-ai
+#   (or in the dotfiles: cd ~/.dotfiles/arch-local-ai; the main copy lives there)
 ./install.sh --dry-run      # see every command first
 ./install.sh --zram         # install; --zram adds compressed swap in RAM (recommended at 16 GB)
                             # add --docker for the offline Claude Code container

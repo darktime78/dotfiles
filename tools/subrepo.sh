@@ -9,6 +9,7 @@
 #   NAME     folder                       repository
 #   nvim     common/nvim/.config/nvim     darktime78/nvim-cpp       (Neovim config)
 #   yubikey  yubikey                      darktime78/yubikey-setup  (YubiKey scripts)
+#   localai  arch-local-ai                darktime78/arch-local-ai  (local Qwen for coding)
 #
 # The dotfiles stay the main copy; each repository gets only its folder, at its top.
 # Create the repository empty on GitHub first. Another URL: REPO_URL=... tools/subrepo.sh push NAME
@@ -16,8 +17,9 @@
 
 set -euo pipefail
 
-declare -A PREFIX=([nvim]=common/nvim/.config/nvim [yubikey]=yubikey)
-declare -A URL=([nvim]=git@github.com:darktime78/nvim-cpp.git [yubikey]=git@github.com:darktime78/yubikey-setup.git)
+declare -A PREFIX=([nvim]=common/nvim/.config/nvim [yubikey]=yubikey [localai]=arch-local-ai)
+declare -A URL=([nvim]=git@github.com:darktime78/nvim-cpp.git [yubikey]=git@github.com:darktime78/yubikey-setup.git
+	[localai]=git@github.com:darktime78/arch-local-ai.git)
 BRANCH=${BRANCH:-master}
 
 usage() { sed -n '3,/^$/p' "$0" | sed 's/^# \{0,1\}//'; exit "${1:-0}"; }

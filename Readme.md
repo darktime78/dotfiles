@@ -77,6 +77,7 @@ tools/     make_bars.py, check_parity.py, sync_upstream.py, subrepo.sh
 docs/      keys.md, wine-games.md
 yubikey/   YubiKey scripts for Arch, macOS, Windows (also its own repository)
 arch-local-ai/  local Qwen for coding (autocomplete, OpenCode, offline Claude Code), own install.sh
+           (also its own repository)
 ```
 
 Each folder in `common/ linux/ wayland/ i3/ macos/` mirrors `$HOME`:
@@ -136,8 +137,8 @@ mode, Russian editions: [docs/wine-games.md](docs/wine-games.md).
 
 Local Qwen models for coding on the laptop (i7-1065G7, MX350): autocomplete in Neovim,
 OpenCode agents, chat, offline Claude Code in Docker, the control socket for the nvim-cpp
-container, `localai model` to pick or download other models. It has its own installer and
-isn't linked by `install.sh`:
+container, `localai model` to pick or download other models. It has its own installer, isn't
+linked by `install.sh`, and is also its own repository (`tools/subrepo.sh push localai`):
 
 ```sh
 cd arch-local-ai && ./install.sh        # packages, NVIDIA 580xx driver, models, services
@@ -165,6 +166,7 @@ The folder is also its own repository (`tools/subrepo.sh push yubikey`, below).
 |---|---|---|---|
 | `nvim` | `common/nvim/.config/nvim` | darktime78/nvim-cpp | `git clone …/nvim-cpp ~/.config/nvim` |
 | `yubikey` | `yubikey` | darktime78/yubikey-setup | `git clone …/yubikey-setup && yubikey-setup/install.sh` |
+| `localai` | `arch-local-ai` | darktime78/arch-local-ai | `git clone …/arch-local-ai && arch-local-ai/install.sh` |
 
 Run `push` after changing the folder. (`tools/nvim-repo.sh` is the old name for `nvim`.)
 
