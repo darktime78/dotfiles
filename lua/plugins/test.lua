@@ -43,6 +43,10 @@ return {
           mappings = { configure = "C" },
         })
       )
+      -- listing TEST_P / TYPED_TEST cases waits out rebuilds (util/gtest.lua)
+      pcall(function()
+        require("util.gtest").guard_inventory()
+      end)
     end,
   },
 }

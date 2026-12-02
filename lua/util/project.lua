@@ -94,7 +94,9 @@ function M.hook_cmake_tools()
     end)
   end
   cmake.build = function(opt, cb)
+    g.build_started() -- test executables are being rewritten (gtest.guard_inventory)
     return build(opt, function(r)
+      g.build_done()
       if cb then
         cb(r)
       end

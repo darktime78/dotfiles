@@ -569,6 +569,10 @@ installs them). Launchers and LDFLAGS are read when a build folder is first conf
 * `Ctrl-.` is not sent by every terminal; `<leader>ot` always works.
 * `<leader>gM` and `@branch` diff against `origin/HEAD` (or `origin/main`, `main`, `master`); set
   `vim.g.git_main_branch` to override.
+* neotest-gtest lists the cases of `TEST_P` / `TYPED_TEST` by running the test executable
+  (after a rebuild, when the summary opens). During a rebuild that file is still being
+  written, which gave "Google Test inventory unavailable … ETXTBSY … nio/tasks.lua:186" and
+  dropped the cases from the summary; the listing now waits for the build and the file.
 * Test mapping runs after builds without warnings: a build without tests (fuzz, release
   without `BUILD_TESTS`, …) leaves it on the last build that had tests; `<leader>tg` maps on
   request and lists files it couldn't map.
