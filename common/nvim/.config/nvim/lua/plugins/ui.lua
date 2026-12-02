@@ -120,6 +120,17 @@ return {
             { icon = " ", key = "r", desc = "Recent files", action = ":lua Snacks.dashboard.pick('oldfiles')" },
             { icon = "󰣪 ", key = "b", desc = "CMake build", action = ":CMakeBuild" },
             { icon = "󰙨 ", key = "t", desc = "Run all tests", action = ":lua require('neotest').run.run(vim.uv.cwd())" },
+            -- in a CMake project: ccache + mold for its build folders (util/buildenv.lua)
+            {
+              icon = "󱐋 ",
+              key = "m",
+              desc = "Build tools: ccache + mold",
+              action = ":CppToolchain project",
+              enabled = function()
+                local ok, g = pcall(require, "util.gtest")
+                return ok and g.root_dir(vim.uv.cwd()) ~= nil
+              end,
+            },
             { icon = " ", key = "G", desc = "Lazygit", action = ":lua Snacks.lazygit()" },
             { icon = "󰚩 ", key = "o", desc = "OpenCode", action = ":lua require('snacks.terminal').toggle('opencode', { win = { position = 'right', width = 0.4 } })" },
             { icon = " ", key = "s", desc = "Restore session", section = "session" },

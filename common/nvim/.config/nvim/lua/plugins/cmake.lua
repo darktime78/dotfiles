@@ -18,7 +18,7 @@ return {
       end, { nargs = "?", desc = "Fuzz: [target] | crashes" })
       vim.api.nvim_create_user_command("CppToolchain", function(o)
         require("util.buildenv").toolchain(o.fargs)
-      end, { nargs = "?", complete = function() return { "fix" } end, desc = "ccache / mold in this build folder: status | fix" })
+      end, { nargs = "?", complete = function() return { "fix", "project" } end, desc = "ccache / mold: status | fix | project (all build folders)" })
       vim.api.nvim_create_user_command("BuildTimes", function()
         require("util.buildenv").times()
       end, { desc = "Last build: where the time went" })
