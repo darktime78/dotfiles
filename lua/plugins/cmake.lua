@@ -13,6 +13,9 @@ return {
           vim.notify("lua/util/buildenv.lua is missing: cd ~/.dotfiles && ./install.sh --links-only", vim.log.levels.WARN)
         end)
       end
+      vim.api.nvim_create_user_command("CppFuzz", function(o)
+        require("util.fuzz").command(o.fargs)
+      end, { nargs = "?", desc = "Fuzz: [target] | crashes" })
       vim.api.nvim_create_user_command("BuildTimes", function()
         require("util.buildenv").times()
       end, { desc = "Last build: where the time went" })
@@ -67,6 +70,8 @@ return {
       cmake_virtual_text_support = true,
     },
     keys = {
+      { "<leader>mz", function() require("util.fuzz").fuzz() end, desc = "Fuzz: build the fuzz targets, run one" },
+      { "<leader>mZ", function() require("util.fuzz").crashes() end, desc = "Fuzz findings: reproduce / minimize / debug" },
       { "<leader>mR", function() require("util.buildenv").times() end, desc = "Build times report (compile / link / slowest)" },
       { "<leader>mC", function() require("util.buildenv").ccache() end, desc = "ccache: statistics / reset / empty" },
       { "<leader>mL", "<cmd>BuildLoad<cr>", desc = "Build load (low … max: jobs, CPU, memory)" },

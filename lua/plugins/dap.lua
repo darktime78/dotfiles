@@ -3,6 +3,7 @@
 --   * dap-ui: Scopes (Locals + *Registers* from gdb), Call stack, Watches,
 --     Breakpoints, REPL (accepts raw gdb commands), program console, Disassembly
 --   * :GdbDashboard -> classic gdb-dashboard in a terminal tab
+--   * arguments from a file: F5 "Launch with arguments file", <leader>dA (util/debugargs.lua)
 local function program()
   return require("util.target").program_path() or require("dap").ABORT
 end
@@ -71,6 +72,12 @@ return {
         },
       }
 
+      -- arguments, environment, working directory from a file (util/debugargs.lua), third
+      local ok_args, debugargs = pcall(require, "util.debugargs")
+      if ok_args then
+        table.insert(gdb_configs, 3, debugargs.dap_config(program))
+      end
+
       -- GDB configs first; keep codelldb configs from the clangd extra after them
       for _, lang in ipairs({ "c", "cpp" }) do
         dap.configurations[lang] = vim.list_extend(vim.deepcopy(gdb_configs), dap.configurations[lang] or {})
@@ -82,6 +89,7 @@ return {
       { "<S-F5>", function() require("dap").terminate() end, desc = "Debug: Stop" },
       { "<F17>", function() require("dap").terminate() end, desc = "Debug: Stop (S-F5)" },
       { "<F9>", function() require("dap").toggle_breakpoint() end, desc = "Debug: Toggle breakpoint" },
+      { "<leader>dA", function() require("util.debugargs").menu() end, desc = "Debug with arguments file (pick / edit)" },
       { "<F10>", function() require("dap").step_over() end, desc = "Debug: Step over" },
       { "<F11>", function() require("dap").step_into() end, desc = "Debug: Step into" },
       { "<F12>", function() require("dap").step_out() end, desc = "Debug: Step out" },

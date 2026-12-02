@@ -193,7 +193,7 @@ function M.scan()
   local files = M.parse_lcov(io.lines(lcov), function(sf)
     local p = vim.fs.normalize(sf:sub(1, 1) == "/" and sf or vim.fs.joinpath(r, sf))
     local rel = p:sub(#r + 2)
-    local skip = ("/" .. rel):match("/tests?/") or ("/" .. rel):match("/build[^/]*/") or rel:find("_deps/", 1, true)
+    local skip = ("/" .. rel):match("/tests?/") or ("/" .. rel):match("/fuzz/") or ("/" .. rel):match("/build[^/]*/") or rel:find("_deps/", 1, true)
       or ("/" .. rel):match("/cmake%-build[^/]*/") or vim.fs.basename(rel):match("_test%.%w+$")
     if p:sub(1, #r + 1) ~= r .. "/" or skip then
       return nil

@@ -26,7 +26,7 @@ A LazyVim-based config like [craftzdog/dotfiles-public](https://github.com/craft
 ├── init.lua
 ├── lua/config/{lazy,options,keymaps,autocmds}.lua
 ├── lua/plugins/{colorscheme,coding,editor,ui,cpp,cmake,dap,test,coverage,formatting,snippets,perf,git,opencode,localai}.lua
-├── lua/util/{run,target,gdb_dashboard,gtest,project,coverage,missing_tests,perf,ai_context,discipline,localai,aimodels,buildenv,git}.lua
+├── lua/util/{run,target,gdb_dashboard,gtest,project,coverage,missing_tests,perf,ai_context,discipline,localai,aimodels,aifiles,buildenv,git,fuzz,debugargs}.lua
 ├── luasnippets/cpp.lua
 └── extras/gdbinit.d/init          -> copy to ~/.gdbinit.d/init
 project-template/                   -> sample CMake + GTest project to try everything
@@ -134,6 +134,7 @@ cp -r ~/.config/nvim/project-template ~/demo && cd ~/demo && git init && nvim sr
 | `<leader>mo` / `<leader>mq` | Open build output / stop build |
 | `<leader>mf` | Format whole project (clang-format + cmake-format on git files) |
 | `<leader>mF` | Run `make format` |
+| `<leader>mz` / `<leader>mZ` | Fuzz (build the fuzz targets, run one) / its findings: reproduce, minimize, debug (`:CppFuzz`) |
 
 **Debugging** (plus LazyVim's `<leader>d…`: `db` breakpoint, `dB` conditional, `dC` run to cursor,
 `du` toggle UI, `de` eval, `dr` REPL, `dt` terminate)
@@ -143,6 +144,7 @@ cp -r ~/.config/nvim/project-template ~/demo && cd ~/demo && git init && nvim sr
 | `F5` / `Shift-F5` | Start-continue / stop |
 | `F9` | Toggle breakpoint |
 | `F10` / `F11` / `F12` | Step over / into / out |
+| `<leader>dA` | Debug with an **arguments file** (`.debug-args`): debug now, edit it, or pick another file; also `F5` → "Launch with arguments file" |
 | `<leader>dR` | `info registers` into the REPL |
 | `<leader>dS` | Backtrace into the REPL |
 | `<leader>dM` | Examine memory (`x/32xb <addr>`, default `$sp`) |
@@ -183,6 +185,44 @@ cp -r ~/.config/nvim/project-template ~/demo && cd ~/demo && git init && nvim sr
 
 In the hotspot table: `<CR>` jumps to the function (LSP workspace symbol), `s`/`t` sort by
 self/total, `f` filters, `F` flamegraph, `H` hot leaves, `r` refresh, `q` close.
+
+## Arguments file for debugging (`<leader>dA`)
+
+Instead of typing the arguments on every `F5`: `<leader>dA` → "Debug now" (or `F5` →
+"GDB: Launch with arguments file"). The file is `<project>/.debug-args` unless you pick
+another one (remembered per project); a new one opens with a short template.
+
+```
+# comment
+--input "${root}/data/my file.txt" --name 'two words'   quotes keep spaces
+--level 3                                               several lines are joined
+env DEMO_LEVEL=high                                     environment for the program
+cwd data                                                working directory (relative: project)
+```
+
+The program is the CMake launch target (`<leader>ml`), as for the other GDB launches.
+
+## Fuzzing (`<leader>mz`)
+
+libFuzzer (clang) feeds a target random inputs; AddressSanitizer and UBSan stop at the first
+problem and the input that caused it is kept.
+
+* project-template: `fuzz/<name>_fuzz.cpp` (example: `fuzz/calculator_fuzz.cpp`, seeds in
+  `fuzz/corpus/calculator_fuzz/`), the `fuzz` preset (clang, RelWithDebInfo, ASan + UBSan,
+  no GoogleTest, its own `build/fuzz`; clangd and the test summary stay on the debug build).
+  By hand: `cmake --preset fuzz && cmake --build --preset fuzz`, then
+  `build/fuzz/calculator_fuzz -max_total_time=60 fuzz/corpus/calculator_fuzz`.
+* other projects: their own `fuzz` preset, else `build/fuzz` with clang, sanitizer coverage
+  and the usual options (`ENABLE_FUZZING`, `BUILD_FUZZERS`, `FUZZING`) on; a target is any
+  source with `LLVMFuzzerTestOneInput` that the project links with `-fsanitize=fuzzer`.
+* `<leader>mz` builds, picks the target, fuzzes for `vim.g.cpp_fuzz_seconds` (60; 0 = until
+  Ctrl-C) in a terminal at low priority. New inputs go to `build/fuzz/corpus/<target>`
+  (the seeds in the project stay as they are), findings to `build/fuzz/artifacts/<target>/`.
+* `<leader>mZ`: the findings (crash / leak / timeout / oom), newest first → reproduce it,
+  **debug it in GDB** (the input as argument; stops where it crashes), minimize it, delete.
+* Needs `compiler-rt` (clang's libFuzzer and sanitizers; install.sh installs it). The template's
+  example finds the calculator's real bugs: signed overflow in `add()` (UBSan) and
+  `divide(INT64_MIN, -1)`. Other engines (OSS-Fuzz): `-DFUZZ_ENGINE=$LIB_FUZZING_ENGINE`.
 
 ## Profiling filters
 
@@ -529,5 +569,8 @@ installs them). Launchers and LDFLAGS are read when a build folder is first conf
 * `Ctrl-.` is not sent by every terminal; `<leader>ot` always works.
 * `<leader>gM` and `@branch` diff against `origin/HEAD` (or `origin/main`, `main`, `master`); set
   `vim.g.git_main_branch` to override.
+* Test mapping runs after builds without warnings: a build without tests (fuzz, release
+  without `BUILD_TESTS`, …) leaves it on the last build that had tests; `<leader>tg` maps on
+  request and lists files it couldn't map.
 * The codelldb configurations from LazyVim's clangd extra are still available below the GDB
   ones in the F5 picker if you ever want LLDB.

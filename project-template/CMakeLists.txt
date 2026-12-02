@@ -12,19 +12,37 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 option(BUILD_TESTS "Build GoogleTest unit tests" ON)
 option(ENABLE_COVERAGE "Instrument code for gcov coverage" OFF)
 option(ENABLE_PROFILING "Keep frame pointers for perf call graphs" OFF)
+option(ENABLE_FUZZING "Build the libFuzzer targets in fuzz/ (clang; the fuzz preset)" OFF)
 
 # clangd looks for compile_commands.json in the project root: link this build's one there.
 # Coverage / profile builds don't: clangd and the test summary stay on the normal build.
 # (compile_flags.txt covers the time before the first configure)
 if(NOT CMAKE_SOURCE_DIR STREQUAL CMAKE_BINARY_DIR
    AND NOT ENABLE_COVERAGE
-   AND NOT ENABLE_PROFILING)
+   AND NOT ENABLE_PROFILING
+   AND NOT ENABLE_FUZZING)
   file(CREATE_LINK ${CMAKE_BINARY_DIR}/compile_commands.json ${CMAKE_SOURCE_DIR}/compile_commands.json
        RESULT _compile_db_link SYMBOLIC)
 endif()
 
 if(ENABLE_PROFILING)
   add_compile_options(-fno-omit-frame-pointer)
+endif()
+
+# --- fuzzing: every target gets sanitizer coverage, the sanitizers catch what the fuzzer
+# triggers (an overflow, a bad access) and stop at the first finding --------------------
+if(ENABLE_FUZZING)
+  if(NOT CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+    message(FATAL_ERROR "ENABLE_FUZZING needs clang (libFuzzer): cmake --preset fuzz")
+  endif()
+  set(FUZZ_SANITIZERS "address,undefined" CACHE STRING "Sanitizers for fuzz builds (empty: none)")
+  # libFuzzer by default; OSS-Fuzz and other engines: a library path ($LIB_FUZZING_ENGINE)
+  set(FUZZ_ENGINE "-fsanitize=fuzzer" CACHE STRING "Fuzzing engine: link flag or library")
+  add_compile_options(-fsanitize=fuzzer-no-link -fno-omit-frame-pointer -g)
+  if(FUZZ_SANITIZERS)
+    add_compile_options(-fsanitize=${FUZZ_SANITIZERS} -fno-sanitize-recover=all)
+    add_link_options(-fsanitize=${FUZZ_SANITIZERS})
+  endif()
 endif()
 
 # --- library under test + application ----------------------------------------
@@ -37,8 +55,26 @@ if(ENABLE_COVERAGE)
   target_link_options(demo_core PUBLIC --coverage)
 endif()
 
-add_executable(demo_app src/main.cpp)
-target_link_libraries(demo_app PRIVATE demo_core)
+# (not in fuzz builds: everything there is instrumented for libFuzzer, only fuzz targets link)
+if(NOT ENABLE_FUZZING)
+  add_executable(demo_app src/main.cpp)
+  target_link_libraries(demo_app PRIVATE demo_core)
+endif()
+
+# --- fuzz targets: fuzz/<name>_fuzz.cpp -> executable <name>_fuzz (seeds: fuzz/corpus/<name>_fuzz)
+if(ENABLE_FUZZING)
+  file(GLOB FUZZ_SOURCES CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/fuzz/*_fuzz.cpp)
+  foreach(source ${FUZZ_SOURCES})
+    get_filename_component(name ${source} NAME_WE)
+    add_executable(${name} ${source})
+    target_link_libraries(${name} PRIVATE demo_core)
+    if(FUZZ_ENGINE MATCHES "^-")
+      target_link_options(${name} PRIVATE ${FUZZ_ENGINE})
+    else()
+      target_link_libraries(${name} PRIVATE ${FUZZ_ENGINE})
+    endif()
+  endforeach()
+endif()
 
 # ccache: compile cache (rebuilds after a clean, or in another build folder, are mostly
 # cache hits); the dotfiles also pass it on every configure, this covers other setups
@@ -109,7 +145,8 @@ endif()
 
 # --- formatting targets (cmake --build --preset debug --target format) ---------
 file(GLOB_RECURSE PROJECT_CXX_SOURCES CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/src/*.[ch]pp
-     ${CMAKE_SOURCE_DIR}/include/*.[ch]pp ${CMAKE_SOURCE_DIR}/tests/*.[ch]pp)
+     ${CMAKE_SOURCE_DIR}/include/*.[ch]pp ${CMAKE_SOURCE_DIR}/tests/*.[ch]pp
+     ${CMAKE_SOURCE_DIR}/fuzz/*.[ch]pp)
 find_program(CLANG_FORMAT_EXE clang-format)
 find_program(CMAKE_FORMAT_EXE cmake-format)
 

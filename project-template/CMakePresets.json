@@ -49,6 +49,17 @@
         "CMAKE_BUILD_TYPE": "RelWithDebInfo",
         "ENABLE_PROFILING": "ON"
       }
+    },
+    {
+      "name": "fuzz",
+      "displayName": "Fuzzing: clang, libFuzzer + AddressSanitizer/UBSan",
+      "inherits": "base",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "RelWithDebInfo",
+        "CMAKE_CXX_COMPILER": "clang++",
+        "ENABLE_FUZZING": "ON",
+        "BUILD_TESTS": "OFF"
+      }
     }
   ],
   "buildPresets": [
@@ -67,6 +78,10 @@
     {
       "name": "profile",
       "configurePreset": "profile"
+    },
+    {
+      "name": "fuzz",
+      "configurePreset": "fuzz"
     }
   ],
   "testPresets": [
