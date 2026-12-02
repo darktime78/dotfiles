@@ -76,8 +76,16 @@ function M.ccache()
     local r = vim.system(vim.list_extend({ "ccache" }, args), { text = true }):wait()
     vim.notify(vim.trim((r.stdout or "") .. (r.stderr or "")), r.code == 0 and vim.log.levels.INFO or vim.log.levels.ERROR, { title = title })
   end
-  vim.ui.select({ "statistics", "reset statistics", "empty the cache" }, { prompt = "ccache" }, function(choice)
-    if choice == "statistics" then
+  local status = M.status()
+  vim.ui.select({ "statistics", "reset statistics", "empty the cache", "use ccache + mold in this build folder" }, {
+    prompt = table.concat(status, "  "),
+  }, function(choice)
+    if choice == "use ccache + mold in this build folder" then
+      local dir = M.current_dir()
+      if dir then
+        M.fix(dir)
+      end
+    elseif choice == "statistics" then
       show({ "--show-stats" }, "ccache")
     elseif choice == "reset statistics" then
       show({ "--zero-stats" }, "ccache")
@@ -170,6 +178,226 @@ function M.command(args)
       build_load({ p[1] })
     end
   end)
+end
+
+-- ---------------------------------------------------------------- toolchain check -------
+-- After a build: does this build folder use ccache and the fast linker (mold, else lld)?
+-- Once per folder and session a note with the fix (:CppToolchain fix, <leader>mC).
+-- Off: vim.g.cpp_toolchain_check = false.
+
+local function read_cache(dir)
+  local f = io.open(dir .. "/CMakeCache.txt")
+  if not f then
+    return nil
+  end
+  local cache = {}
+  for line in f:lines() do
+    local k, v = line:match("^([%w_]+):[%w_]+=(.*)$")
+    if k then
+      cache[k] = v
+    end
+  end
+  f:close()
+  return cache
+end
+
+---The fast linker this machine has: "mold", "lld" or nil (macOS: nil, ld64 is fine)
+function M.fast_linker()
+  if vim.fn.has("mac") == 1 then
+    return nil
+  end
+  if vim.fn.executable("mold") == 1 then
+    return "mold"
+  end
+  if vim.fn.executable("ld.lld") == 1 then
+    return "lld"
+  end
+end
+
+---The newest executable of a build folder (ELF), for its linker note
+local function newest_exe(dir)
+  local best, best_t
+  for name, kind in vim.fs.dir(dir, {
+    depth = 4,
+    skip = function(d)
+      local b = vim.fs.basename(d)
+      return b ~= "CMakeFiles" and b ~= "_deps" and b ~= "Testing" and b:sub(1, 1) ~= "."
+    end,
+  }) do
+    if kind == "file" and not name:match("%.%w+$") then
+      local path = dir .. "/" .. name
+      local st = vim.uv.fs_stat(path)
+      if st and vim.fn.executable(path) == 1 and (not best_t or st.mtime.sec > best_t) then
+        local f = io.open(path, "rb")
+        local magic = f and f:read(4)
+        if f then
+          f:close()
+        end
+        if magic == "\127ELF" then
+          best, best_t = path, st.mtime.sec
+        end
+      end
+    end
+  end
+  return best
+end
+
+---Which linker linked the newest executable: "mold" | "lld" | "ld" | nil (unknown)
+local function linked_with(dir)
+  local exe = newest_exe(dir)
+  if not exe or vim.fn.executable("readelf") == 0 then
+    return nil, exe
+  end
+  local r = vim.system({ "readelf", "-p", ".comment", exe }, { text = true }):wait(5000)
+  local out = (r.stdout or ""):lower()
+  if out:find("mold", 1, true) then
+    return "mold", exe
+  elseif out:find("lld", 1, true) then
+    return "lld", exe
+  end
+  return "ld", exe
+end
+
+---{ ccache = { ok, why }, linker = { ok, why, want } } for a configured build folder
+function M.check(dir)
+  local cache = read_cache(dir)
+  if not cache then
+    return nil
+  end
+  local res = {}
+  local launcher = (cache.CMAKE_CXX_COMPILER_LAUNCHER or "") .. (cache.CMAKE_C_COMPILER_LAUNCHER or "")
+  if vim.fn.executable("ccache") == 0 then
+    res.ccache = { ok = false, why = "ccache is not installed (sudo pacman -S ccache)", installed = false }
+  elseif launcher:find("ccache", 1, true) then
+    res.ccache = { ok = true }
+  else
+    res.ccache = { ok = false, why = "ccache is not used by this build folder", installed = true }
+  end
+  local want = M.fast_linker()
+  if vim.fn.has("mac") == 1 then
+    res.linker = { ok = true }
+  elseif not want then
+    res.linker = { ok = false, why = "mold is not installed (sudo pacman -S mold)", installed = false }
+  else
+    local flags = (cache.CMAKE_EXE_LINKER_FLAGS or "") .. " " .. (cache.CMAKE_SHARED_LINKER_FLAGS or "")
+    local by_flag = flags:match("%-fuse%-ld=(%w+)") or ((cache.CMAKE_LINKER_TYPE or ""):lower() ~= "" and (cache.CMAKE_LINKER_TYPE):lower())
+    local used, exe = linked_with(dir)
+    used = used or by_flag
+    if used == "mold" or used == "lld" or by_flag == "mold" or by_flag == "lld" then
+      res.linker = { ok = true, used = used }
+    else
+      res.linker = {
+        ok = false,
+        want = want,
+        installed = true,
+        why = ("%s is not used by this build folder (%s linked with %s)"):format(want, exe and vim.fs.basename(exe) or "it", used or "the default linker"),
+      }
+    end
+  end
+  return res
+end
+
+local told = {}
+
+---After a build: a note when ccache or the fast linker is missing (once per folder)
+function M.check_after_build(dir)
+  if vim.g.cpp_toolchain_check == false or not dir or told[dir] then
+    return
+  end
+  local res = M.check(dir)
+  if not res then
+    return
+  end
+  local lines = {}
+  local fixable = false
+  for _, key in ipairs({ "ccache", "linker" }) do
+    local r = res[key]
+    if r and not r.ok then
+      lines[#lines + 1] = "• " .. r.why
+      fixable = fixable or r.installed
+    end
+  end
+  told[dir] = true
+  if #lines == 0 then
+    return
+  end
+  if fixable then
+    lines[#lines + 1] = "Fix: :CppToolchain fix (reconfigures " .. vim.fn.fnamemodify(dir, ":~:.") .. ", keeps its options)"
+  end
+  lines[#lines + 1] = "Status: <leader>mC · off: vim.g.cpp_toolchain_check = false"
+  vim.notify(table.concat(lines, "\n"), vim.log.levels.WARN, { title = "Build: ccache / mold" })
+end
+
+---Reconfigure a build folder with ccache and the fast linker, keeping its cache options
+function M.fix(dir, on_done)
+  local cache = read_cache(dir)
+  if not cache then
+    return vim.notify("not configured: " .. dir, vim.log.levels.WARN, { title = "Build: ccache / mold" })
+  end
+  local args = { "cmake", dir }
+  if vim.fn.executable("ccache") == 1 then
+    vim.list_extend(args, { "-DCMAKE_C_COMPILER_LAUNCHER=ccache", "-DCMAKE_CXX_COMPILER_LAUNCHER=ccache" })
+  end
+  local want = M.fast_linker()
+  if want then
+    for _, kind in ipairs({ "EXE", "SHARED", "MODULE" }) do
+      local key = "CMAKE_" .. kind .. "_LINKER_FLAGS"
+      local old = vim.trim((cache[key] or ""):gsub("%-fuse%-ld=%S+", ""))
+      args[#args + 1] = "-D" .. key .. "=" .. vim.trim(old .. " -fuse-ld=" .. want)
+    end
+  end
+  vim.notify("reconfigure " .. vim.fn.fnamemodify(dir, ":~:.") .. " …", vim.log.levels.INFO, { title = "Build: ccache / mold" })
+  vim.system(args, { text = true }, function(r)
+    vim.schedule(function()
+      told[dir] = nil
+      if r.code ~= 0 then
+        local out = ((r.stdout or "") .. (r.stderr or "")):gsub("%s+$", "")
+        return vim.notify("reconfigure failed:\n" .. out:sub(-800), vim.log.levels.ERROR, { title = "Build: ccache / mold" })
+      end
+      vim.notify(("done: %s%s. The next build compiles and links with them (once fully)."):format(
+        vim.fn.executable("ccache") == 1 and "ccache" or "",
+        want and ((vim.fn.executable("ccache") == 1 and " + " or "") .. want) or ""
+      ), vim.log.levels.INFO, { title = "Build: ccache / mold" })
+      if on_done then
+        on_done()
+      end
+    end)
+  end)
+end
+
+function M.current_dir()
+  local g = require("util.gtest")
+  local root = g.root()
+  return root and g.build_dir(root) or nil
+end
+
+---Status lines for a build folder (also in <leader>mC)
+function M.status(dir)
+  dir = dir or M.current_dir()
+  local res = dir and M.check(dir)
+  if not res then
+    return { "no configured build folder" }
+  end
+  local function line(name, r, ok_text)
+    return (r.ok and "✓ " or "✗ ") .. name .. ": " .. (r.ok and ok_text or r.why)
+  end
+  return {
+    vim.fn.fnamemodify(dir, ":~:."),
+    line("ccache", res.ccache, "used"),
+    line("linker", res.linker, (res.linker.used or "fast linker") .. " used"),
+  }
+end
+
+---:CppToolchain [fix]
+function M.toolchain(args)
+  local dir = M.current_dir()
+  if args[1] == "fix" then
+    if dir then
+      M.fix(dir)
+    end
+    return
+  end
+  vim.notify(table.concat(M.status(dir), "\n"), vim.log.levels.INFO, { title = "Build: ccache / mold" })
 end
 
 return M

@@ -529,6 +529,13 @@ hits). A clean rebuild of the template: 10.2 s → 0.4 s. Settings in
 shows the hit rate, resets it or empties the cache (`ccache -s` in the terminal). An explicit
 launcher (sccache …) is kept; `BUILD_CCACHE=0` turns it off.
 
+**Are they used?** After a build Neovim checks the build folder once per session: ccache as
+compiler launcher (`CMakeCache.txt`) and mold — or lld without mold — as linker (`readelf -p
+.comment` of the newest executable). If not, a note says which one and why (not installed:
+the pacman command; installed but this folder was configured before: `:CppToolchain fix`
+reconfigures it with both and keeps its other options). `:CppToolchain` and `<leader>mC` show
+the status; `vim.g.cpp_toolchain_check = false` turns the note off.
+
 ccache and mold do different jobs, use both: ccache skips compiling files that didn't change
 (most of a build's time and memory), mold makes the link step, which runs on every build,
 several times faster with much less memory.

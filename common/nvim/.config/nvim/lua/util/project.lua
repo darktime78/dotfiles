@@ -66,6 +66,12 @@ function M.after_build()
     if root and g.has_tests(g.build_dir(root)) then
       g.map_tests(nil, { quiet = true })
     end
+    -- ccache / mold in use? (a note once per build folder, util/buildenv.lua)
+    if root then
+      pcall(function()
+        require("util.buildenv").check_after_build(g.build_dir(root))
+      end)
+    end
   end)
 end
 
