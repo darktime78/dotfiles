@@ -388,8 +388,117 @@ function M.status(dir)
   }
 end
 
----:CppToolchain [fix]
+
+---Configured build folders of a project (build/*, out/*, cmake-build-*, build itself)
+function M.build_dirs(root)
+  local dirs, seen = {}, {}
+  local function add(d)
+    d = vim.fs.normalize(d)
+    if not seen[d] and vim.uv.fs_stat(d .. "/CMakeCache.txt") then
+      seen[d] = true
+      dirs[#dirs + 1] = d
+    end
+  end
+  add(root .. "/build")
+  for name, kind in vim.fs.dir(root) do
+    if kind == "directory" and (name == "build" or name == "out" or name:match("^build[-_.]") or name:match("^cmake%-build")) then
+      add(root .. "/" .. name)
+      for sub, k2 in vim.fs.dir(root .. "/" .. name) do
+        if k2 == "directory" and sub ~= "_deps" then
+          add(root .. "/" .. name .. "/" .. sub)
+        end
+      end
+    end
+  end
+  table.sort(dirs)
+  return dirs
+end
+
+---Dashboard button / :CppToolchain project: ccache + mold for every build folder of the
+---current project — status, fix all or one, install what is missing
+function M.project_menu()
+  local g = require("util.gtest")
+  local root = g.root_dir(vim.uv.cwd()) or g.root()
+  local title = { title = "Build tools: ccache + mold" }
+  if not root then
+    return vim.notify("not in a CMake project", vim.log.levels.WARN, title)
+  end
+  local linker = M.fast_linker()
+  local missing = {}
+  if vim.fn.executable("ccache") == 0 then
+    missing[#missing + 1] = "ccache"
+  end
+  if vim.fn.has("mac") == 0 and not linker then
+    missing[#missing + 1] = "mold"
+  end
+  local items, broken = {}, {}
+  for _, dir in ipairs(M.build_dirs(root)) do
+    local res = M.check(dir) or {}
+    local bad = {}
+    if res.ccache and not res.ccache.ok and res.ccache.installed then
+      bad[#bad + 1] = "ccache"
+    end
+    if res.linker and not res.linker.ok and res.linker.installed then
+      bad[#bad + 1] = res.linker.want or "linker"
+    end
+    local rel = dir:sub(#root + 2)
+    if #bad > 0 then
+      broken[#broken + 1] = dir
+      items[#items + 1] = { kind = "fix", dir = dir, text = ("✗ %-22s needs %s"):format(rel, table.concat(bad, " + ")) }
+    else
+      local used = res.linker and res.linker.used or linker
+      items[#items + 1] = { kind = "ok", dir = dir, text = ("✓ %-22s ccache + %s"):format(rel, used or "linker") }
+    end
+  end
+  if #broken > 1 then
+    table.insert(items, 1, { kind = "all", text = ("Use ccache + %s in all %d build folders that need it"):format(linker or "mold", #broken) })
+  end
+  if #missing > 0 then
+    table.insert(items, 1, { kind = "install", text = "Install " .. table.concat(missing, " + ") .. " (sudo pacman -S --needed …, in a terminal)" })
+  end
+  if #items == 0 then
+    return vim.notify(vim.fs.basename(root) .. " has no build folder yet: new ones get ccache + "
+      .. (linker or "mold") .. " by themselves (CMake build: b)", vim.log.levels.INFO, title)
+  end
+  vim.ui.select(items, {
+    prompt = ("%s: ccache + %s"):format(vim.fs.basename(root), linker or "mold"),
+    format_item = function(it)
+      return it.text
+    end,
+  }, function(it)
+    if not it then
+      return
+    end
+    if it.kind == "install" then
+      local cmd = "sudo pacman -S --needed " .. table.concat(missing, " ")
+      local ok = pcall(function()
+        Snacks.terminal.open(cmd, { auto_close = false, win = { position = "bottom", height = 0.3 } })
+      end)
+      if not ok then
+        vim.cmd("botright split | terminal " .. cmd)
+      end
+    elseif it.kind == "all" then
+      local i = 0
+      local function next_dir()
+        i = i + 1
+        if broken[i] then
+          M.fix(broken[i], next_dir)
+        end
+      end
+      next_dir()
+    elseif it.kind == "fix" then
+      M.fix(it.dir)
+    else
+      vim.notify(table.concat(M.status(it.dir), "\n"), vim.log.levels.INFO, title)
+    end
+  end)
+end
+
+---:CppToolchain [fix | project]
 function M.toolchain(args)
+  if args[1] == "project" then
+    return M.project_menu()
+  end
   local dir = M.current_dir()
   if args[1] == "fix" then
     if dir then

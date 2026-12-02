@@ -534,7 +534,10 @@ compiler launcher (`CMakeCache.txt`) and mold — or lld without mold — as lin
 .comment` of the newest executable). If not, a note says which one and why (not installed:
 the pacman command; installed but this folder was configured before: `:CppToolchain fix`
 reconfigures it with both and keeps its other options). `:CppToolchain` and `<leader>mC` show
-the status; `vim.g.cpp_toolchain_check = false` turns the note off.
+the status; `vim.g.cpp_toolchain_check = false` turns the note off. On the start screen of a
+CMake project, **`m` — Build tools: ccache + mold** (`:CppToolchain project`) lists every
+configured build folder (✓ / ✗ needs ccache + mold), fixes all or one, and installs the tools
+when they are missing.
 
 ccache and mold do different jobs, use both: ccache skips compiling files that didn't change
 (most of a build's time and memory), mold makes the link step, which runs on every build,
