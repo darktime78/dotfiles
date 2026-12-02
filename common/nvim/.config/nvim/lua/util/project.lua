@@ -61,7 +61,11 @@ end
 
 function M.after_build()
   once("build", function()
-    g.map_tests()
+    -- a build without tests (fuzz, release, coverage) leaves the mapping alone
+    local root = g.root()
+    if root and g.has_tests(g.build_dir(root)) then
+      g.map_tests(nil, { quiet = true })
+    end
   end)
 end
 
@@ -184,7 +188,7 @@ function M.init(preset)
               return notify("build failed (<leader>mo shows the output)", vim.log.levels.ERROR)
             end
             M.refresh_clangd(root)
-            g.map_tests()
+            g.map_tests(nil, { quiet = true })
             notify(table.concat({
               "ready: clangd, CMake, tests",
               "<leader>tt / <leader>tr run tests, <leader>ts summary",

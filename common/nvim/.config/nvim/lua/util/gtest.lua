@@ -379,7 +379,12 @@ function M.build_dir(root)
   local cfg, cmake = cmake_tools(root)
   if cfg and not M.has_presets(root) then
     local dir = tostring(cmake.get_build_directory() or "")
-    if dir ~= "" and dir ~= "nil" then
+    -- cmake-tools expands its macros only when it generates: build/${variant:buildType}
+    local variant = type(cfg.variant) == "table" and cfg.variant or {}
+    dir = dir:gsub("%${variant:(%w+)}", function(v)
+      return variant[v] or (v == "buildType" and "Debug") or ""
+    end):gsub("%${kit%a*}", "")
+    if dir ~= "" and dir ~= "nil" and not dir:find("${", 1, true) then
       return dir
     end
   end
@@ -484,10 +489,50 @@ function M.restart_clangd()
   end
 end
 
+local test_build_state = vim.fn.stdpath("state") .. "/cpp-test-builds.json"
+
+---The build folder the tests run from: the current preset's when it has tests, else the one
+---that had them last (a fuzz / release / coverage build has no GoogleTest executables, and
+---mapping against it found nothing and warned about every test file on every build)
+---@return string?
+function M.test_build_dir(root)
+  local candidates = { build_dir(root) }
+  local remembered = (read_json(test_build_state) or {})[root]
+  if remembered then
+    candidates[#candidates + 1] = remembered
+  end
+  local dbg = M.has_presets(root) and M.preset_binary_dir(root, "debug")
+  if dbg then
+    candidates[#candidates + 1] = dbg
+  end
+  for _, d in ipairs({ "build/debug", "build/Debug", "build" }) do
+    candidates[#candidates + 1] = root .. "/" .. d
+  end
+  for _, d in ipairs(candidates) do
+    if vim.uv.fs_stat(d .. "/compile_commands.json") and M.has_tests(d) then
+      if d ~= remembered then
+        local st = read_json(test_build_state) or {}
+        st[root] = d
+        local f = io.open(test_build_state, "w")
+        if f then
+          f:write(vim.json.encode(st))
+          f:close()
+        end
+      end
+      return d
+    end
+  end
+end
+
+local last_mapped = {} -- root -> "n:missing" of the last quiet mapping (report changes only)
+
 ---Map test files to executables (needs a built project: ctest knows the tests then)
 ---@param tries integer? retries left while neotest is still discovering the test files
-function M.map_tests(tries)
+---@param opts { quiet: boolean? }? quiet: after a build / on open: no warnings, a note only
+---  when the result changed; <leader>tg is not quiet and lists what couldn't be mapped
+function M.map_tests(tries, opts)
   tries = tries or 20
+  opts = opts or {}
   -- neotest first: loading it (lazy.nvim) runs its config, which sets up neotest-gtest.
   -- Requiring neotest-gtest first loads neotest from inside it, and neotest's config then
   -- requires neotest-gtest again -> "loop or previous error", the summary broken for good.
@@ -515,14 +560,14 @@ function M.map_tests(tries)
   if nok and neotest.state and not M.discovered(neotest) then
     if tries > 0 then
       vim.defer_fn(function()
-        M.map_tests(tries - 1)
+        M.map_tests(tries - 1, opts)
       end, 1000)
     end
     if tries > 1 then
       return
     end -- last try: map whatever is there
   end
-  ctest.configure_all()
+  ctest.configure_all(opts)
 end
 
 ---Run a command, stdout or nil. Inside a nio task it yields (vim.system():wait() can't
@@ -549,7 +594,8 @@ end
 local function find_db(file)
   local root = M.root(file)
   if root then
-    for _, c in ipairs({ build_dir(root) .. "/compile_commands.json", root .. "/compile_commands.json" }) do
+    local tb = M.test_build_dir(root)
+    for _, c in ipairs({ tb and (tb .. "/compile_commands.json") or "", root .. "/compile_commands.json" }) do
       if vim.uv.fs_stat(c) then
         return c
       end
@@ -643,7 +689,8 @@ end
 
 ---Map every test file in neotest-gtest's trees (for neotest-gtest versions without
 ---executables/ctest.lua; same result as its :ConfigureGtestAll)
-function M.map_with_ctest()
+function M.map_with_ctest(opts)
+  opts = opts or {}
   local okn, neotest = pcall(require, "neotest")
   local okr, registry = pcall(require, "neotest-gtest.executables.global_registry")
   local oknio, nio = pcall(require, "nio")
@@ -681,6 +728,19 @@ function M.map_with_ctest()
     end
     vim.schedule(function()
       local msg = ("mapped %d test file%s"):format(mapped, mapped == 1 and "" or "s")
+      if opts.quiet then
+        -- after a build: say something only when it changed, never warn
+        local root = M.root() or vim.uv.cwd()
+        local sig = mapped .. ":" .. #missing
+        if last_mapped[root] == sig then
+          return
+        end
+        last_mapped[root] = sig
+        if #missing > 0 then
+          msg = msg .. (" (%d not: <leader>tg lists them)"):format(#missing)
+        end
+        return vim.notify(msg, vim.log.levels.INFO, { title = "GoogleTest" })
+      end
       if #missing > 0 then
         msg = msg .. "\nnot mapped: " .. table.concat(missing, "\n  ")
       end
@@ -867,9 +927,9 @@ function M.setup()
           if configured(root) then
             link_compile_db(root)
             -- a built project: map its test files (quiet if nothing is built yet)
-            if vim.fn.executable("ctest") == 1 and M.has_tests(build_dir(root)) then
+            if vim.fn.executable("ctest") == 1 and M.test_build_dir(root) then
               vim.defer_fn(function()
-                M.map_tests()
+                M.map_tests(nil, { quiet = true })
               end, 2000)
             end
             return

@@ -16,7 +16,7 @@ FROM my/base
 # Toolchain, debugger, profiler, git, AI tools
 RUN pacman --cachedir /tmp -Syu --noconfirm \
 		neovim git lazygit ripgrep fd tree-sitter-cli \
-		base-devel clang cmake ninja gdb perf ccache mold gtest \
+		base-devel clang cmake ninja gdb perf ccache mold gtest compiler-rt \
 		python python-pipx python-pygments \
 		nodejs npm curl jq unzip wget wl-clipboard less socat && \
 	pacman --cachedir /tmp -Scc --noconfirm && \

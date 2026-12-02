@@ -72,7 +72,7 @@ local EXCLUDE = {
   [[(.+/)?build[^/]*/]],
   [[(.+/)?cmake-build[^/]*/]],
   [[(.+/)?_deps/]],
-  [[(.+/)?(tests?|third_party|3rdparty|external|extern|vendor)/]],
+  [[(.+/)?(tests?|fuzz|third_party|3rdparty|external|extern|vendor)/]],
   [[(.+/)?[^/]*_test\.(cpp|cc|cxx)$]],
   [[(.+/)?test_[^/]*\.(cpp|cc|cxx)$]],
 }
@@ -126,7 +126,7 @@ function M.script(r, p)
     "  lcov --quiet $ign --capture --directory " .. q(b) .. " --base-directory . --gcov-tool \"$tool\" --output-file "
       .. q(b .. "/coverage.all") .. " || exit 1",
     "  lcov --quiet $ign --remove " .. q(b .. "/coverage.all")
-      .. " '/usr/*' \"$PWD/build*\" \"$PWD/cmake-build*\" '*/_deps/*' '*/test/*' '*/tests/*' '*_test.cpp' '*_test.cc'"
+      .. " '/usr/*' \"$PWD/build*\" \"$PWD/cmake-build*\" '*/_deps/*' '*/test/*' '*/tests/*' '*/fuzz/*' '*_test.cpp' '*_test.cc'"
       .. " '*/third_party/*' '*/external/*' '*/vendor/*' --output-file " .. q(b .. "/coverage.info") .. " || exit 1",
     "  lcov --summary " .. q(b .. "/coverage.info") .. " 2>&1 | sed -n 's/^ *\\(lines\\|functions\\|branches\\)\\.*: */\\1: /p'",
     "  command -v genhtml >/dev/null 2>&1 && genhtml --quiet " .. q(b .. "/coverage.info") .. " -o " .. q(b .. "/coverage-html") .. " >/dev/null 2>&1",
