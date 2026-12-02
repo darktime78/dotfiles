@@ -57,7 +57,9 @@ return {
       cmake_build_options = {},
       cmake_build_directory = "build/${variant:buildType}", -- used when there are no presets
       -- symlink compile_commands.json into the project root for clangd
-      cmake_compile_commands_options = { action = "soft_link", target = vim.uv.cwd },
+      -- the root compile_commands.json link: CMake (project-template) and util/project.lua
+      -- keep it; cmake-tools' own soft_link failed with EEXIST on every build
+      cmake_compile_commands_options = { action = "none" },
       -- :CMakeDebug starts the launch target under GDB (native DAP, gdb >= 14)
       cmake_dap_configuration = {
         name = "cpp (gdb)",

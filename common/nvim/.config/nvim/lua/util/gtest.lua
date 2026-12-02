@@ -407,7 +407,94 @@ local function restart_clangd()
 end
 
 ---Run commands one after another in root; on_done(ok)
+-- builds started from Neovim that are still running (cmake-tools, <leader>tg); while one
+-- runs, the test executables may be half written (util: guard_inventory)
+local builds = { n = 0, since = 0 }
+
+function M.build_started()
+  builds.n, builds.since = builds.n + 1, vim.uv.now()
+end
+
+function M.build_done()
+  builds.n = math.max(0, builds.n - 1)
+end
+
+---A build from Neovim is running (forgotten after 10 minutes: a stopped build)
+function M.building()
+  return builds.n > 0 and vim.uv.now() - builds.since < 600000
+end
+
+---neotest-gtest (2026-10 and later) lists the cases of TEST_P / TYPED_TEST by running the
+---test executable (--gtest_list_tests) whenever it discovers the file: when the executable
+---changes (its watcher, 250 ms after a rebuild) and when the summary opens. During a
+---rebuild the linker still writes it -> "ETXTBSY: text file is busy", or it is just being
+---replaced -> "ENOENT", and the summary shows "Google Test inventory unavailable for …
+---nio/tasks.lua:186 …" (the generated cases also drop out of the tree). The listing now
+---waits for a build from Neovim to end and for the file to stop changing, and retries.
+function M.guard_inventory()
+  local ok, inventory = pcall(require, "neotest-gtest.executables.inventory")
+  if not ok or type(inventory) ~= "table" or type(inventory.list) ~= "function" or inventory._cpp_guarded then
+    return
+  end
+  inventory._cpp_guarded = true
+  local list = inventory.list
+  local transient = { "ETXTBSY", "ENOENT", "text file is busy", "no such file", "exited with code" }
+  local function is_transient(err)
+    err = tostring(err)
+    for _, t in ipairs(transient) do
+      if err:find(t, 1, true) then
+        return true
+      end
+    end
+    return false
+  end
+  inventory.list = function(executable, opts)
+    local nio = require("nio")
+    local deadline = vim.uv.now() + 120000
+    local function wait_stable()
+      -- size and time unchanged for 400 ms (also for builds started in a terminal)
+      local prev
+      for _ = 1, 25 do
+        local st = vim.uv.fs_stat(executable)
+        local now = st and (st.size .. ":" .. st.mtime.sec .. "." .. st.mtime.nsec) or nil
+        if now and now == prev then
+          return
+        end
+        prev = now
+        nio.sleep(400)
+      end
+    end
+    local last_err
+    for attempt = 1, 12 do
+      while M.building() and vim.uv.now() < deadline do
+        nio.sleep(300)
+      end
+      wait_stable()
+      local okl, names = pcall(list, executable, opts)
+      local st = vim.uv.fs_stat(executable)
+      local fresh = st and (os.time() - st.mtime.sec) < 3
+      if okl and not (#names == 0 and fresh and attempt < 3) then
+        return names
+      end
+      last_err = okl and "no tests listed" or names
+      if (okl == false and not is_transient(names)) or vim.uv.now() > deadline then
+        break
+      end
+      nio.sleep(math.min(300 * attempt, 2000))
+    end
+    -- the plain reason, without nio's wrapper and traceback
+    local reason = tostring(last_err):match("(E%u+: [^\n]*)") or tostring(last_err):match("^[^\n]*")
+    error(reason, 0)
+  end
+end
+
 local function chain(root, steps, on_done)
+  M.build_started()
+  local finish = on_done
+  on_done = function(ok)
+    M.build_done()
+    return finish(ok)
+  end
   local function step(i)
     if i > #steps then
       return on_done(true)
