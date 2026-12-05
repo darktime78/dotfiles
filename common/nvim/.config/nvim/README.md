@@ -26,7 +26,7 @@ A LazyVim-based config like [craftzdog/dotfiles-public](https://github.com/craft
 ├── init.lua
 ├── lua/config/{lazy,options,keymaps,autocmds}.lua
 ├── lua/plugins/{colorscheme,coding,editor,ui,cpp,cmake,dap,test,coverage,formatting,snippets,perf,git,opencode,localai}.lua
-├── lua/util/{run,target,gdb_dashboard,gtest,project,coverage,missing_tests,perf,ai_context,discipline,localai,aimodels,aifiles,buildenv,git,fuzz,debugargs}.lua
+├── lua/util/{run,target,gdb_dashboard,gtest,project,coverage,missing_tests,perf,ai_context,discipline,localai,aimodels,aifiles,buildenv,git,fuzz,debugargs,afterbuild}.lua
 ├── luasnippets/cpp.lua
 └── extras/gdbinit.d/init          -> copy to ~/.gdbinit.d/init
 project-template/                   -> sample CMake + GTest project to try everything
@@ -134,6 +134,7 @@ cp -r ~/.config/nvim/project-template ~/demo && cd ~/demo && git init && nvim sr
 | `<leader>mo` / `<leader>mq` | Open build output / stop build |
 | `<leader>mf` | Format whole project (clang-format + cmake-format on git files) |
 | `<leader>mF` | Run `make format` |
+| `:CppAfterBuild` | After a build (`<leader>mb`, `:CMakeBuild`, start screen, `<leader>tg`): **ask** whether to run the tests (all / this file / last run / not now / always / never ask), run **all**, or **never** |
 | `<leader>mz` / `<leader>mZ` | Fuzz (build the fuzz targets, run one) / its findings: reproduce, minimize, debug (`:CppFuzz`) |
 
 **Debugging** (plus LazyVim's `<leader>d…`: `db` breakpoint, `dB` conditional, `dC` run to cursor,

@@ -64,7 +64,15 @@ function M.after_build()
     -- a build without tests (fuzz, release, coverage) leaves the mapping alone
     local root = g.root()
     if root and g.has_tests(g.build_dir(root)) then
-      g.map_tests(nil, { quiet = true })
+      g.map_tests(nil, {
+        quiet = true,
+        -- then: run the tests? (util/afterbuild.lua; :CppAfterBuild ask | all | never)
+        on_done = function()
+          pcall(function()
+            require("util.afterbuild").after_build(root)
+          end)
+        end,
+      })
     end
     -- ccache / mold in use? (a note once per build folder, util/buildenv.lua)
     if root then

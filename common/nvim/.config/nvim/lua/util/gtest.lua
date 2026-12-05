@@ -615,8 +615,9 @@ local last_mapped = {} -- root -> "n:missing" of the last quiet mapping (report 
 
 ---Map test files to executables (needs a built project: ctest knows the tests then)
 ---@param tries integer? retries left while neotest is still discovering the test files
----@param opts { quiet: boolean? }? quiet: after a build / on open: no warnings, a note only
----  when the result changed; <leader>tg is not quiet and lists what couldn't be mapped
+---@param opts { quiet: boolean?, on_done: fun(mapped: integer, missing: string[])? }?
+---  quiet: after a build / on open: no warnings, a note only when the result changed;
+---  <leader>tg is not quiet and lists what couldn't be mapped. on_done: after mapping.
 function M.map_tests(tries, opts)
   tries = tries or 20
   opts = opts or {}
@@ -814,6 +815,10 @@ function M.map_with_ctest(opts)
       end
     end
     vim.schedule(function()
+      -- the caller's next step (e.g. "run the tests?" after a build): the mapping is done
+      if opts.on_done then
+        pcall(opts.on_done, mapped, missing)
+      end
       local msg = ("mapped %d test file%s"):format(mapped, mapped == 1 and "" or "s")
       if opts.quiet then
         -- after a build: say something only when it changed, never warn
@@ -888,7 +893,13 @@ function M.setup_project()
       end
       link_compile_db(root, true)
       restart_clangd()
-      M.map_tests()
+      M.map_tests(nil, {
+        on_done = function()
+          pcall(function()
+            require("util.afterbuild").after_build(root)
+          end)
+        end,
+      })
     end)
   end)
 end
