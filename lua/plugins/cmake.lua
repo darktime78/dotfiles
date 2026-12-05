@@ -16,6 +16,15 @@ return {
       vim.api.nvim_create_user_command("CppFuzz", function(o)
         require("util.fuzz").command(o.fargs)
       end, { nargs = "?", desc = "Fuzz: [target] | crashes" })
+      vim.api.nvim_create_user_command("CppAfterBuild", function(o)
+        require("util.afterbuild").command(o.fargs)
+      end, {
+        nargs = "?",
+        complete = function()
+          return { "ask", "all", "never" }
+        end,
+        desc = "After a build: ask / run all tests / nothing",
+      })
       vim.api.nvim_create_user_command("CppToolchain", function(o)
         require("util.buildenv").toolchain(o.fargs)
       end, { nargs = "?", complete = function() return { "fix", "project" } end, desc = "ccache / mold: status | fix | project (all build folders)" })
