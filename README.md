@@ -17,6 +17,7 @@ A LazyVim-based config like [craftzdog/dotfiles-public](https://github.com/craft
 | Hot source lines highlighted in the editor | perfanno.nvim |
 | Git: hunks, blame, lazygit, diffs, history, merge conflicts, branch review | gitsigns, Snacks lazygit, diffview.nvim, git-conflict.nvim |
 | AI pair programming with build / test / coverage / perf / git context | OpenCode + opencode.nvim |
+| AI chat in a Neovim buffer (OpenCode over ACP, or the picked model) | CodeCompanion.nvim |
 | Local autocomplete and local Qwen agent/chat (no cloud) | llama.vim + llama.cpp (arch-local-ai) |
 
 ## Layout
@@ -25,8 +26,8 @@ A LazyVim-based config like [craftzdog/dotfiles-public](https://github.com/craft
 ~/.config/nvim
 ├── init.lua
 ├── lua/config/{lazy,options,keymaps,autocmds}.lua
-├── lua/plugins/{colorscheme,coding,editor,ui,cpp,cmake,dap,test,coverage,formatting,snippets,perf,git,opencode,localai}.lua
-├── lua/util/{run,target,gdb_dashboard,gtest,project,coverage,missing_tests,perf,ai_context,discipline,localai,aimodels,aifiles,buildenv,git,fuzz,debugargs,afterbuild}.lua
+├── lua/plugins/{colorscheme,coding,editor,ui,cpp,cmake,dap,test,coverage,formatting,snippets,perf,git,opencode,codecompanion,localai}.lua
+├── lua/util/{run,target,gdb_dashboard,gtest,project,coverage,missing_tests,perf,ai_context,discipline,localai,aimodels,aifiles,buildenv,git,fuzz,debugargs,afterbuild,opencode_tui}.lua
 ├── luasnippets/cpp.lua
 └── extras/gdbinit.d/init          -> copy to ~/.gdbinit.d/init
 project-template/                   -> sample CMake + GTest project to try everything
@@ -293,6 +294,10 @@ During a merge, `:DiffviewOpen` shows a 3-way merge view (ours · result · thei
 | `<leader>od` / `<leader>oB` | Review uncommitted changes (`@diff`) / the whole branch vs main (`@branch`) |
 | `<leader>om` | Commit message from the staged diff (`@staged`) |
 | `<leader>on` `oS` `ou` `oU` `oi` | New session · select session · undo · redo · interrupt |
+| `<leader>oO` | Choose where to open OpenCode: Neovim split, tmux pane, tmux window, new terminal window, CodeCompanion chat |
+| `<leader>ov` | OpenCode TUI in a tmux pane beside Neovim (40 %, reused if one is already open) |
+| `<leader>oW` | OpenCode TUI in a tmux window `oc:<project>` (selected if it exists) |
+| `<leader>oE` | OpenCode TUI in a new terminal window (`$TERMINAL`, else ghostty, alacritty, kitty, foot, wezterm) |
 
 In the perf hotspot table, `a` asks OpenCode to optimize the function under the cursor. In a
 `gitcommit` buffer (`git commit` with Neovim as editor), `<localleader>m` runs `opencode run`
@@ -310,6 +315,27 @@ Context placeholders you can type in any ask (Tab completes them):
 | `@hotspots` | top 15 rows of the perf hotspot table with the active filters |
 | `@uncovered` | never-executed lines from `build/coverage/coverage.info` (current file, else all) |
 | `@diff`, `@staged`, `@branch` | `git diff HEAD`, `git diff --cached`, `git diff <main>...HEAD` + commit list |
+
+All of these start OpenCode in the project root with the model picked by `<leader>am`
+(`OPENCODE_CONFIG`). OpenCode v2 runs one background service per user, so a TUI in a tmux pane
+or another terminal still gets the prompts sent by the `<leader>o…` keys (they are routed by
+directory). Outside tmux, `<leader>ov`/`<leader>oW` say so; use `<leader>oE` or `<leader>ot`.
+
+**CodeCompanion** (`<leader>C`): a chat buffer next to the code, using OpenCode as an agent over
+ACP (`opencode acp`: same tools, permissions and model as the TUI).
+
+| Key | Action |
+|---|---|
+| `<leader>Cc` / `<leader>Cn` | Toggle the chat (OpenCode over ACP) / start a new one |
+| `<leader>Cl` | Chat straight with the model picked by `<leader>am` (HTTP, no agent tools) |
+| `<leader>Cs` (visual) | Add the selection to the chat |
+| `<leader>Ca` | Action palette (explain, fix, tests, …) |
+| `<leader>Ci` | `:CodeCompanion <prompt>` inline edit, with the picked model |
+
+In the chat: `<CR>` (normal mode) or `<C-s>` sends, `#{buffer}` adds the buffer, `/` opens slash
+commands, `ga` changes the adapter or model, `?` lists all keys. ACP adapters only work in the chat
+buffer, so inline edits and `:CodeCompanionCmd` use the picked model over HTTP. CodeCompanion
+v20+ needs Neovim 0.12; on 0.11 the config pins v19.27.0 (same keys and options).
 
 Typical loops: build fails → `<leader>ob`; tests pass but coverage has red bars → `<leader>oc`;
 profile shows a red hotspot → `a` in the table or `<leader>op` on the function; before pushing →
@@ -422,6 +448,7 @@ there is one fast picker everywhere; Telescope is only loaded for his `sf` file 
 | lualine.nvim (ui) | Statusline | — | `solarized_dark`, plus CMake target and OpenCode status |
 | zen-mode.nvim (ui) | Distraction-free view | `<leader>z` | Same key, via `Snacks.zen()` |
 | render-markdown.nvim (ui) | Pretty Markdown | — | Optional: uncomment the markdown extra in `lazy.lua` |
+| codecompanion.nvim (codecompanion) | AI chat buffer, inline edits, actions | `<leader>C…` | Added: OpenCode over ACP for chat, the `<leader>am` model for inline |
 | copilot.lua (coding) | Inline AI completion | `<Tab>` accept | Optional extra in `lazy.lua`; OpenCode covers AI here |
 | blink.cmp, mason, treesitter, lspconfig | Completion, tool installer, syntax, LSP | — | Same, configured for clangd / CMake |
 | mini.hipatterns (extra) | Highlights hex colours and TODO/FIXME | — | Same |
@@ -578,6 +605,8 @@ installs them). Launchers and LDFLAGS are read when a build folder is first conf
 * OpenCode reads files from disk, so save before asking. `@diff`/`@staged`/`@branch` are capped at
   24 000 characters each.
 * `Ctrl-.` is not sent by every terminal; `<leader>ot` always works.
+* CodeCompanion's chat needs `opencode` on `PATH` (`opencode acp`). Run `:checkhealth codecompanion`
+  after setup. `<leader>ov`/`<leader>oW` need Neovim to run inside tmux.
 * `<leader>gM` and `@branch` diff against `origin/HEAD` (or `origin/main`, `main`, `master`); set
   `vim.g.git_main_branch` to override.
 * neotest-gtest lists the cases of `TEST_P` / `TYPED_TEST` by running the test executable
