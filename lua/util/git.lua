@@ -200,12 +200,14 @@ function M.menu()
     { "Status (changed files)", "gs", function() Snacks.picker.git_status() end },
     { "Log", "gl", function() Snacks.picker.git_log() end },
     { "Diff of the working tree", "gv", function() vim.cmd("DiffviewOpen") end },
+    { "Resolve merge conflicts (3-way, Meld-style)", "gC", function() require("util.merge").open() end },
+    { "Practise merging (throwaway repo)", "gC", function() require("util.merge").practice() end },
     { "lazygit (everything else)", "gg", function() Snacks.lazygit() end },
   }
   vim.ui.select(actions, {
     prompt = "Git",
     format_item = function(a)
-      return ("%-38s <leader>%s"):format(a[1], a[2])
+      return ("%-44s <leader>%s"):format(a[1], a[2])
     end,
   }, function(a)
     if a then
