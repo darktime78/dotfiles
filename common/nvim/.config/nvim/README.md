@@ -15,7 +15,7 @@ A LazyVim-based config like [craftzdog/dotfiles-public](https://github.com/craft
 | Snippets: classes, lambdas, templates, gtest | LuaSnip (`luasnippets/cpp.lua`) |
 | Profiling: flamegraphs with filters, hotspot table, diff | perf + inferno / FlameGraph (`lua/util/perf.lua`) |
 | Hot source lines highlighted in the editor | perfanno.nvim |
-| Git: hunks, blame, lazygit, diffs, history, merge conflicts, branch review | gitsigns, Snacks lazygit, diffview.nvim, git-conflict.nvim |
+| Git: hunks, blame, lazygit, diffs, history, Meld-style 3-way merge, branch review | gitsigns, Snacks lazygit, diffview.nvim, git-conflict.nvim |
 | AI pair programming with build / test / coverage / perf / git context | OpenCode + opencode.nvim |
 | AI chat in a Neovim buffer (OpenCode over ACP, or the picked model) | CodeCompanion.nvim |
 | Local autocomplete and local Qwen agent/chat (no cloud) | llama.vim + llama.cpp (arch-local-ai) |
@@ -27,7 +27,7 @@ A LazyVim-based config like [craftzdog/dotfiles-public](https://github.com/craft
 ├── init.lua
 ├── lua/config/{lazy,options,keymaps,autocmds}.lua
 ├── lua/plugins/{colorscheme,coding,editor,ui,cpp,cmake,dap,test,coverage,formatting,snippets,perf,git,opencode,codecompanion,localai}.lua
-├── lua/util/{run,target,gdb_dashboard,gtest,project,coverage,missing_tests,perf,ai_context,discipline,localai,aimodels,aifiles,buildenv,git,fuzz,debugargs,afterbuild,opencode_tui}.lua
+├── lua/util/{run,target,gdb_dashboard,gtest,project,coverage,missing_tests,perf,ai_context,discipline,localai,aimodels,aifiles,buildenv,git,fuzz,debugargs,afterbuild,opencode_tui,merge}.lua
 ├── luasnippets/cpp.lua
 └── extras/gdbinit.d/init          -> copy to ~/.gdbinit.d/init
 project-template/                   -> sample CMake + GTest project to try everything
@@ -188,6 +188,75 @@ cp -r ~/.config/nvim/project-template ~/demo && cd ~/demo && git init && nvim sr
 In the hotspot table: `<CR>` jumps to the function (LSP workspace symbol), `s`/`t` sort by
 self/total, `f` filters, `F` flamegraph, `H` hot leaves, `r` refresh, `q` close.
 
+## Merging (like Meld, `<leader>gC`)
+
+A conflict happens when both branches changed the same lines. Git merges everything else
+itself and stops with the conflicted files marked `UU`. `merge`, `rebase`, `cherry-pick`,
+`revert` and `stash pop` all stop this way. `<leader>gC` (`:MergeTool`, or `git mergetool` in a
+shell, or `M` → *open external merge tool* in lazygit) opens the merge tool:
+
+```
+ Files       │ OURS (left)            │ RESULT (middle)            │ THEIRS (right)
+ Conflicts   │ your branch / HEAD     │ the file on disk: what     │ the branch coming in
+  U a.cpp    │ read-only              │ you save and commit        │ read-only
+```
+
+The middle starts as git's merge: every change that didn't conflict is already in it,
+and each conflict sits between markers (`zdiff3` style, so the original base text is shown too):
+
+```
+<<<<<<< HEAD           ← ours
+||||||| base           ← how it was before both changes
+=======
+>>>>>>> feature        ← theirs
+```
+
+| Key | Where | Action |
+|---|---|---|
+| `Alt-↓` / `Alt-↑` | anywhere | Next / previous conflict (when none are left: next / previous change) |
+| `Alt-←` / `Alt-→` | middle | Take the left (ours) / right (theirs) version of the conflict or change at the cursor |
+| `Alt-→` | left pane | Push this change into the middle (Meld's arrow) |
+| `Alt-←` | right pane | Push this change into the middle |
+| `Alt-b` / `Alt-B` | middle | Keep both: ours then theirs / theirs then ours |
+| `dx` | middle | Delete the conflict (keep neither) |
+| `<leader>cO` / `<leader>cT` / `dX` | middle | Whole file: ours / theirs / neither |
+| `u`, `<C-r>` | middle | Undo / redo (side panes are read-only; undo in the middle) |
+| `<C-s>` | middle | Save |
+| `<leader>gA` | anywhere | File done: save, `git add`, open the next conflicted file |
+| `g<C-x>` / `g?` / `<leader>e` | anywhere | Other layouts (result below, 4-way with base) / all keys / file panel |
+
+You can also simply edit the middle like any file: fix the code by hand, delete the
+markers. A typical session:
+
+1. `Alt-↓` to the first conflict. Read the three versions side by side.
+2. Pick one with `Alt-←`/`Alt-→`, keep both with `Alt-b`, or edit the middle by hand
+   (often the right answer is a mix of both).
+3. Repeat until `Alt-↓` says there are no conflicts, build and run the tests if you can
+   (`<leader>mb`), then `<leader>gA`. The next file opens.
+4. When no files are left: `merge` → commit (`<leader>gg`, or `git commit`); `rebase` →
+   `git rebase --continue` (the next commit may conflict again); `cherry-pick` / `revert` →
+   `--continue`. Changed your mind? `git merge --abort` (or `rebase --abort`) restores everything.
+
+**Which side is which.** In a merge, OURS is the branch you are on and THEIRS is the branch
+you merge in. In a **rebase** it is reversed: OURS is the branch you rebase onto and THEIRS is
+your own commit being replayed. The window titles show the commit of each side.
+
+**`git mergetool`** (set up in `common/git/.gitconfig`) opens one file at a time in the same
+view; `<leader>gA` or closing the view finishes the file. Quitting with conflict markers still in
+the file leaves it unresolved, so git never stages a half-merged file. To use another tool, set
+`merge.tool` in `~/.gitconfig.local`.
+
+**Practice:** `:MergePractice` makes a throwaway repository
+(`~/.local/state/nvim/merge-practice`) where merging `feature` into `main` stopped with conflicts
+in two C++ files, and opens the merge tool on it. Running it again starts over.
+
+Small conflicts without the 3-way view: open the file, then `co`/`ct`/`cb`/`c0` take
+ours / theirs / both / none in place and `]x` jumps to the next conflict (git-conflict.nvim).
+Opening a conflicted file shows a reminder of both ways.
+
+To compare any two files Meld-style: `nvim -d a b` (or `:vert diffsplit b`). Then `]c`/`[c` move
+between changes, `do` takes the other side's version, `dp` puts yours into the other side.
+
 ## Arguments file for debugging (`<leader>dA`)
 
 Instead of typing the arguments on every `F5`: `<leader>dA` → "Debug now" (or `F5` →
@@ -264,10 +333,11 @@ perfanno finds them; collapsed stacks and SVGs go to `build/perf/`.
 
 | Key | Action |
 |---|---|
-| `<leader>gv` / `<leader>gV` | Diffview of the working tree / close it |
+| `<leader>gv` / `<leader>gV` | Diffview of the working tree / close it (unsaved changes: save, discard or stay) |
 | `<leader>gH` | File history (in visual mode: history of the selected lines) |
 | `<leader>gR` | Repository history |
 | `<leader>gM` | Branch vs main in Diffview, for reviewing a PR before pushing |
+| `<leader>gC` / `<leader>gA` | Resolve merge conflicts in the Meld-style 3-way merge / mark the file resolved (below) |
 | `<leader>gx` | List merge conflicts in quickfix |
 | `<leader>gm` | Git menu: every action below by name |
 | `<leader>gw` | Switch branch (local or remote, newest first; `+ new branch`); changes in the way → offers to stash them |
@@ -276,7 +346,7 @@ perfanno finds them; collapsed stacks and SVGs go to `build/perf/`.
 | `co` `ct` `cb` `c0`, `]x` `[x` | In a conflicted file: take ours / theirs / both / none, next / previous conflict |
 | `<leader>gT` / `<leader>gW` | Toggle inline blame / word diff |
 
-During a merge, `:DiffviewOpen` shows a 3-way merge view (ours · result · theirs).
+Merge conflicts: `<leader>gC`, see [Merging](#merging-like-meld-leadergc).
 
 **OpenCode** (`<leader>o`)
 

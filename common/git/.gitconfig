@@ -1,3 +1,16 @@
+# Conflicts: `git mergetool` opens Neovim's Meld-style 3-way merge (nvim/lua/util/merge.lua),
+# one file at a time; quitting with conflict markers left keeps the file unresolved.
+# zdiff3 adds the common ancestor to conflict markers, so you see what both sides changed.
+# Prefer another tool? Set merge.tool in ~/.gitconfig.local (it is read after these).
+[merge]
+	tool = nvim-merge
+	conflictStyle = zdiff3
+[mergetool]
+	prompt = false
+	keepBackup = false
+[mergetool "nvim-merge"]
+	cmd = nvim -c \"lua require('util.merge').mergetool()\" -- \"$MERGED\"
+	trustExitCode = true
 # Your name and e-mail are in ~/.gitconfig.local (written by install.sh, not in git),
 # so commits are never made under someone else's name.
 [include]
