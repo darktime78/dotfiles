@@ -3,6 +3,8 @@
 --   * sends editor context: @this @buffer @diagnostics @quickfix … plus our C++ contexts
 --     @hotspots @uncovered @diff @staged @branch  (lua/util/ai_context.lua)
 --   * edits made by OpenCode reload the buffers; edit permissions open as a diff (da / dr)
+--   * its TUI in a tmux pane / window or a new terminal window: <leader>oO (util/opencode_tui)
+--   * a CodeCompanion chat with OpenCode over ACP: <leader>Cc (plugins/codecompanion.lua)
 local OC_CMD = "opencode"
 local TERM_OPTS = { win = { position = "right", width = 0.4, enter = false } }
 
@@ -88,6 +90,11 @@ return {
       { "<leader>oA", function() oc().ask() end, desc = "Ask…" },
       { "<leader>os", function() oc().select() end, mode = { "n", "x" }, desc = "Select prompt / command…" },
       { "<leader>ot", toggle, desc = "Toggle OpenCode split" },
+      -- OpenCode's TUI elsewhere (util/opencode_tui.lua)
+      { "<leader>oO", function() require("util.opencode_tui").menu() end, desc = "Open OpenCode in… (split / tmux / terminal / chat)" },
+      { "<leader>ov", function() require("util.opencode_tui").tmux_pane() end, desc = "OpenCode in a tmux pane" },
+      { "<leader>oW", function() require("util.opencode_tui").tmux_window() end, desc = "OpenCode in a tmux window" },
+      { "<leader>oE", function() require("util.opencode_tui").terminal_window() end, desc = "OpenCode in a new terminal window" },
       { "<C-.>", toggle, mode = { "n", "t" }, desc = "Toggle OpenCode split" },
       { "go", function() return oc().operator("@this") end, mode = { "n", "x" }, expr = true, desc = "Send range to OpenCode" },
       { "goo", function() return oc().operator("@this") .. "_" end, expr = true, desc = "Send line to OpenCode" },
