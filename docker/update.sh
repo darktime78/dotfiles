@@ -18,7 +18,10 @@
 #   2. archlinux: pulls archlinux:latest, then rebuilds it without cache (pacman -Syu,
 #      your mirrorlist). my/base: rebuilt without cache. Everything below them is
 #      rebuilt on the new parent, so all images get the new packages.
-#   3. If a build fails, its children are skipped and the old image stays usable.
+#   3. archlinux and my/base (pacman -Syu) are tried twice, 2 minutes apart: a mirror in the
+#      middle of a sync fails now and works minutes later. If a build fails, its children
+#      are skipped, the old image stays usable, and the error is shown (pacman's own lines;
+#      the whole output: ~/.local/state/docker-update/NAME.log).
 #   4. Pulls registry images you use (postgres ...) and rebuilds claude-local's image.
 #   5. Removes the replaced old image layers and build cache older than a week.
 #   6. Tells you which running containers still use an old image (restart them).
@@ -161,16 +164,21 @@ fi
 # ----------------------------------------------------------------- build
 start=$SECONDS
 OK=() FAILED=() SKIPPED=()
+REASONS=""
 declare -A BAD
 
-build() { # folder
+build_once() { # folder
 	local d=$1 img
 	img=$(image_of "$d")
-	(( KEEP )) && exists "$img" && docker image tag "$img" "${img%%:*}:prev"
 	case $d in
 	archlinux)
+		# your mirrors go in first (the Dockerfile adds fallbacks; none here: only those)
+		if [[ -r /etc/pacman.d/mirrorlist ]]; then
+			cp /etc/pacman.d/mirrorlist "$IMAGES/archlinux/mirrorlist"
+		else
+			: >"$IMAGES/archlinux/mirrorlist"
+		fi
 		docker pull -q archlinux:latest >/dev/null &&
-			{ [[ -r /etc/pacman.d/mirrorlist ]] && cp /etc/pacman.d/mirrorlist "$IMAGES/archlinux/" || true; } &&
 			docker build --no-cache -t archlinux:latest "$IMAGES/archlinux"
 		;;
 	base)
@@ -187,6 +195,29 @@ build() { # folder
 	esac
 }
 
+# why a build failed: the last error lines of its output (pacman's, curl's, docker's)
+why() { # folder
+	grep -E '(^|[[:space:]])(error|ERROR|fatal):|failed retrieving|Could not resolve|timed out|returned a non-zero' \
+		"$STATE/$1.log" 2>/dev/null | sed -E 's/^#[0-9]+ [0-9.]+ //' | grep -v 'returned a non-zero' |
+		awk '!seen[$0]++' | tail -n 4
+}
+
+build() { # folder: output also in $STATE/<folder>.log
+	local d=$1 img tries=1 i
+	img=$(image_of "$d")
+	(( KEEP )) && exists "$img" && docker image tag "$img" "${img%%:*}:prev"
+	[[ $d == archlinux || $d == base ]] && tries=2
+	for (( i = 1; i <= tries; i++ )); do
+		build_once "$d" 2>&1 | tee "$STATE/$d.log"
+		(( PIPESTATUS[0] == 0 )) && return 0
+		if (( i < tries )); then
+			warn "$img failed, trying again in 2 minutes (a mirror may be in the middle of a sync)"
+			sleep "${DOCKER_UPDATE_RETRY_SECS:-120}"
+		fi
+	done
+	return 1
+}
+
 for d in "${ORDER[@]}"; do
 	img=$(image_of "$d")
 	skip=""
@@ -201,7 +232,11 @@ for d in "${ORDER[@]}"; do
 		OK+=("$img")
 	else
 		warn "$img failed (the old image is still there)"
+		reason=$(why "$d")
+		[[ -n $reason ]] && printf '    %s\n' "${reason//$'\n'/$'\n'    }" >&2
+		echo "    whole output: $STATE/$d.log" >&2
 		FAILED+=("$img"); BAD[$d]=1
+		[[ -n $reason ]] && REASONS+="$img: ${reason%%$'\n'*}"$'\n'
 	fi
 done
 
@@ -241,7 +276,7 @@ df -h /var/lib/docker 2>/dev/null | awk 'NR==2 {print "Disk: " $4 " free on " $6
 body="${#OK[@]} updated in ${mins} min"
 (( ${#OUTDATED[@]} )) && body+=$'\n'"Restart: ${OUTDATED[*]}"
 if (( ${#FAILED[@]} + ${#SKIPPED[@]} )); then
-	notify -u critical "Docker update: problems" "$body"$'\n'"Failed: ${FAILED[*]} ${SKIPPED[*]}"$'\n'"journalctl --user -u docker-update"
+	notify -u critical "Docker update: problems" "$body"$'\n'"Failed: ${FAILED[*]} ${SKIPPED[*]}"$'\n'"$REASONS""journalctl --user -u docker-update"
 	exit 1
 fi
 touch "$STAMP"
