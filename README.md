@@ -602,6 +602,14 @@ limit only the build is killed. On macOS (or without systemd) jobs + nice.
 
 Takes effect from the next build (stored in `~/.config/build-load`). An explicit `-j` wins.
 
+**System builds run at full speed**, whatever the profile: anything built as root (`sudo`,
+and pacman hooks such as DKMS rebuilding kernel modules during an update) and package builds
+(`makepkg`, `yay`, `paru`). They get every thread, no nice, no cgroup, and nothing added
+(no ccache launcher, no timing summary). `BUILD_LOAD=…` given on the command line still
+applies; `BUILD_SYSTEM_FULL=0` puts them under the profile too. `install.sh` also adds
+`/etc/makepkg.conf.d/jobs.conf` (`MAKEFLAGS="-j$(nproc)"`) for package builds that don't go
+through the shims.
+
 **Where the build time goes:** every `cmake --build` / `ninja` ends with a summary from
 Ninja's log, and `build-times` (terminal) or `<leader>mR` / `:BuildTimes` shows the full
 report of the last build:
