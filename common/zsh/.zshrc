@@ -76,6 +76,8 @@ fi
 #   jobs, nice and on Linux a systemd scope with CPU and memory limits, by load profile:
 #     build-load                show it      build-load low|medium|high|max   change it
 #     build-load jobs 6|auto    fixed jobs   BUILD_LOAD=low cmake --build …    one build
+#   system builds (sudo / root, DKMS kernel modules in updates, makepkg / yay / paru) always
+#   run at full speed: every thread, no limits
 #   every build ends with where the time went (compile / link / slowest); build-times: full
 #   ccache for every configure (also old build folders; ccache -s: hit rate), mold (or lld)
 #   as linker when installed (new build folders)

@@ -231,6 +231,11 @@ packages_arch() {
 	for p in "${want[@]}"; do
 		if pacman -Si "$p" >/dev/null 2>&1 || pacman -Sg "$p" >/dev/null 2>&1; then repo+=("$p"); else aur+=("$p"); fi
 	done
+	local jobs=$REPO/install/system/makepkg-jobs.conf
+	if ! cmp -s "$jobs" /etc/makepkg.conf.d/jobs.conf; then
+		info "package builds (makepkg, yay) on every thread: /etc/makepkg.conf.d/jobs.conf"
+		run sudo install -Dm644 "$jobs" /etc/makepkg.conf.d/jobs.conf || warn "could not write /etc/makepkg.conf.d/jobs.conf"
+	fi
 	info "pacman: ${#repo[@]} packages (also updates the system: Arch has no partial upgrades)"
 	local confirm=()
 	((YES)) && confirm=(--noconfirm)

@@ -11,7 +11,7 @@
 #
 # It asks all questions first (names, passwords, timezone, what to install), then runs
 # without stopping:
-#   fstab · pacman (color, parallel downloads, multilib) · locale, keymap, timezone, hostname
+#   fstab · pacman (color, parallel downloads, multilib), makepkg on every thread · locale, keymap, timezone, hostname
 #   microcode and GPU drivers (Intel / AMD / NVIDIA, the MX350 gets the 580xx driver)
 #   bootloader: systemd-boot (UEFI, ESP on /boot) or GRUB (BIOS, or ESP on /efi),
 #               with LUKS, LVM and btrfs detected automatically
@@ -380,6 +380,9 @@ stage_chroot() {
 	sed -i -E 's/^#Color$/Color/' /etc/pacman.conf
 	grep -q '^ILoveCandy' /etc/pacman.conf || sed -i -E 's/^Color$/Color\nILoveCandy/' /etc/pacman.conf
 	sed -i -E 's/^#?ParallelDownloads.*/ParallelDownloads = 5/' /etc/pacman.conf
+	# package builds (makepkg, yay) on every thread (same file as install/system/makepkg-jobs.conf)
+	mkdir -p /etc/makepkg.conf.d
+	printf '%s\n' '# Package builds (makepkg, yay, paru) on every CPU thread.' 'MAKEFLAGS="-j$(nproc)"' >/etc/makepkg.conf.d/jobs.conf
 	if ! grep -q '^\[multilib\]' /etc/pacman.conf; then
 		sed -i -E '/^#\[multilib\]/{N;s/^#\[multilib\]\n#Include/[multilib]\nInclude/}' /etc/pacman.conf
 	fi
