@@ -5,8 +5,8 @@ FROM archlinux:latest
 # Update packages
 RUN pacman --cachedir /tmp -Syyu --noconfirm
 
-# Install common packages
-RUN pacman --cachedir /tmp -S --noconfirm gtk2 gtk3 mesa qt6-base && \
+# Install common packages (no gtk2: Arch dropped it to the AUR in 2025)
+RUN pacman --cachedir /tmp -S --noconfirm gtk3 mesa qt6-base && \
 	pacman --cachedir /tmp -Scc --noconfirm && \
 	rm -rf /tmp/*
 

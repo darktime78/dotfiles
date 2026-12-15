@@ -252,8 +252,14 @@ nvimide () {
 		--name nvimide my/nvimide
 }
 
+# Steam runs its web helper and every game in bubblewrap, which needs user namespaces;
+# Docker's default seccomp profile (and AppArmor where it is on) forbids them: "Steam now
+# requires user namespaces to be enabled". systempaths: bubblewrap mounts its own /proc.
 steam () {
 	docker run --rm -d \
+		--security-opt seccomp=unconfined \
+		--security-opt apparmor=unconfined \
+		--security-opt systempaths=unconfined \
 		--device /dev/dri \
 		--net host \
 		-v /tmp/mytmp:/tmp/mytmp \
