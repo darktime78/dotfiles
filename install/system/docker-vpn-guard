@@ -75,7 +75,10 @@ signature() { # MODE
 
 table_rules() { # MODE: the whole table
 	local verdict=accept lan=""
-	[[ $1 == blocked ]] && verdict=drop
+	# blocked: counted (docker-firewall counters) and logged, at most 10 a minute
+	[[ $1 == blocked ]] && verdict='counter
+		limit rate 10/minute burst 5 packets log prefix "nft vpn-lost-drop: " level info
+		drop'
 	((ALLOW_LAN)) && lan='
 		ip daddr @lan4 accept
 		ip6 daddr @lan6 accept'

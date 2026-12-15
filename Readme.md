@@ -144,10 +144,18 @@ The `docker-update.timer` rebuilds the images you have once a week, on AC power 
 docker-firewall install   # install.sh asks; sudo
 docker-firewall status    # firewall, the containers' mode and why, Docker DNS
 docker-firewall test      # a container: DNS, internet, its public IP vs yours
+docker-firewall counters  # SSH attempts, bans, dropped traffic, the last dropped attempts
+docker-firewall unban IP  # trust IP (never banned) · reset (counters to 0)
 ```
 
-- `/etc/nftables.conf` without `flush ruleset`: reloading the firewall no longer wipes
-  Docker's rules; containers may reach the host. Your rules: `/etc/nftables.d/*.nft`.
+- `/etc/nftables.conf`: from outside only SSH (port 22) gets in, Docker's published ports
+  (`-p 8080:80`, which Docker opens to everyone) included; the host and its containers can
+  still use them. More than 10 SSH attempts a minute from one address bans it for an hour
+  (not the LAN, not `docker-firewall trust IP`). Counters for SSH let in / banned, other
+  dropped traffic, published ports, pings; dropped attempts in `journalctl -k -g 'nft '`.
+- No `flush ruleset`: reloading the firewall no longer wipes Docker's rules. Openings:
+  `/etc/nftables.d/*.nft`, e.g. `add rule inet host allow tcp dport 8080 accept`, or for a
+  published port `add rule inet host allow_forward tcp dport 80 accept` (the container's port).
 - `docker-vpn-guard.service` follows AmneziaVPN (`amn0`, `tun0`, `tun2`): connected, the
   containers go through the VPN; connection lost while it should be on, they get no
   internet and no DNS (no leak; the LAN and other containers still work); no VPN, the

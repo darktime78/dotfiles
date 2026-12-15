@@ -4,8 +4,10 @@
 # AmneziaVPN.
 #
 #   docker-firewall install    (sudo) set it up:
-#     * /etc/nftables.conf without "flush ruleset" (reloading it used to wipe Docker's rules),
-#       containers may reach the host; old file kept as /etc/nftables.conf.bak-DATE
+#     * /etc/nftables.conf: from outside only SSH (22) gets in, Docker's published ports
+#       included; more than 10 SSH attempts a minute bans the address for an hour (not the
+#       LAN); no "flush ruleset" (reloading it used to wipe Docker's rules); containers may
+#       reach the host; old file kept as /etc/nftables.conf.bak-DATE
 #     * docker-vpn-guard.service: VPN connected -> containers go through it; VPN lost while
 #       it should be on -> containers get no internet (no leak); no VPN -> normal network
 #     * Docker DNS for containers (daemon.json "dns"): servers that work with and without
@@ -13,6 +15,11 @@
 #       every container in the cgroup docker.slice ("cgroup-parent"), so the guard covers
 #       --net host containers too
 #   docker-firewall status     what is set up, the containers' mode and why
+#   docker-firewall counters   (sudo) SSH attempts, bans, dropped traffic (incoming, published
+#                              Docker ports, containers while the VPN is lost), the last log
+#   docker-firewall unban IP   (sudo) lift an SSH ban
+#   docker-firewall trust IP   (sudo) never limit / ban this address (kept in /etc/nftables.d)
+#   docker-firewall reset      (sudo) counters back to 0
 #   docker-firewall test       a container asks DNS and the internet; its public IP vs yours
 #   docker-firewall uninstall  (sudo) remove the guard (nftables.conf and DNS stay)
 #
@@ -147,6 +154,39 @@ status() {
 	((n > 0)) && say "  $n running container(s) started before that: start them again"
 }
 
+counters() {
+	command -v jq >/dev/null || die "needs jq"
+	nft list table inet host >/dev/null 2>&1 || die "the firewall isn't loaded (docker-firewall install)"
+	say "== Counters (since the firewall was loaded or reset)"
+	nft -j list counters table inet host | jq -r '.nftables[] | .counter? // empty |
+		"\(.name)\t\(.packets)\t\(.bytes)\t\(.comment // "")"' |
+		while IFS=$'\t' read -r name pk by comment; do
+			printf '  %-18s %8s packets %10s   %s\n' "$name" "$pk" "$(numfmt --to=iec "$by" 2>/dev/null || echo "$by")" "$comment"
+		done
+	local blocked
+	blocked=$(nft -j list chain inet docker_vpn mode 2>/dev/null | jq -r '[.nftables[] | .rule? // empty | .expr[] | .counter? // empty | .packets] | add // empty')
+	if [[ -n $blocked ]]; then
+		say "  containers, VPN lost: $blocked packets dropped (since this block began)"
+	fi
+	say "== SSH bans (an hour each)"
+	local bans
+	bans=$(for s in ssh_ban4 ssh_ban6; do
+		nft -j list set inet host "$s" | jq -r '.nftables[] | .set? // empty | .elem[]? |
+			if type == "object" then "\(.elem.val)\t\(.elem.expires // 0)" else "\(.)\t0" end'
+	done)
+	if [[ -n $bans ]]; then
+		while IFS=$'\t' read -r ip left; do
+			printf '  %-40s %s min left\n' "$ip" "$((left / 60))"
+		done <<<"$bans"
+	else
+		say "  none"
+	fi
+	say "== Last dropped attempts (journalctl -k -g 'nft ')"
+	journalctl -k -q --no-pager -n 12 -o short -g 'nft (in-drop|ssh-ban|published-drop|vpn-lost-drop)' 2>/dev/null |
+		sed -E 's/^([A-Z][a-z]{2} [0-9]+ [0-9:]+) [^ ]+ kernel: /  \1 /; s/ (MACSRC|MACDST|MACPROTO|TOS|PREC|TTL|ID|DF|WINDOW|RES|URGP|LEN)=[^ ]*//g' |
+		cut -c1-150
+}
+
 dtest() {
 	command -v docker >/dev/null || die "no docker"
 	say "this computer: $(curl -s -m 6 https://ifconfig.me/ip || echo 'no internet')"
@@ -176,6 +216,28 @@ uninstall)
 	say "guard removed (/etc/nftables.conf, /etc/docker-vpn-guard.conf and Docker DNS stay)"
 	;;
 status) status ;;
+counters) as_root "$@"; counters ;;
+unban)
+	[[ -n ${2:-} ]] || usage 2
+	as_root "$@"
+	nft delete element inet host ssh_ban4 "{ $2 }" 2>/dev/null || nft delete element inet host ssh_ban6 "{ $2 }" 2>/dev/null ||
+		die "$2 is not banned"
+	say "unbanned $2"
+	;;
+trust)
+	[[ -n ${2:-} ]] || usage 2
+	as_root "$@"
+	case $2 in *:*) set6=ssh_trust6 ;; *) set6=ssh_trust4 ;; esac
+	nft add element inet host "$set6" "{ $2 }" || die "not an address: $2"
+	mkdir -p /etc/nftables.d
+	grep -qs "{ $2 }" /etc/nftables.d/trust.nft || echo "add element inet host $set6 { $2 }" >>/etc/nftables.d/trust.nft
+	nft delete element inet host ssh_ban4 "{ $2 }" 2>/dev/null; nft delete element inet host ssh_ban6 "{ $2 }" 2>/dev/null
+	say "$2: never limited or banned (/etc/nftables.d/trust.nft)"
+	;;
+reset)
+	as_root "$@"
+	nft reset counters table inet host >/dev/null && say "counters reset"
+	;;
 test) dtest ;;
 -h | --help | help | "") usage ;;
 *) usage 2 ;;
