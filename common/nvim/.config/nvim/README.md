@@ -27,7 +27,7 @@ A LazyVim-based config like [craftzdog/dotfiles-public](https://github.com/craft
 ├── init.lua
 ├── lua/config/{lazy,options,keymaps,autocmds}.lua
 ├── lua/plugins/{colorscheme,coding,editor,ui,cpp,cmake,dap,test,coverage,formatting,snippets,perf,git,opencode,codecompanion,localai}.lua
-├── lua/util/{run,target,gdb_dashboard,gtest,project,coverage,missing_tests,perf,ai_context,discipline,localai,aimodels,aifiles,buildenv,git,fuzz,debugargs,afterbuild,opencode_tui,merge}.lua
+├── lua/util/{run,target,gdb_dashboard,gtest,project,coverage,missing_tests,perf,ai_context,discipline,localai,aimodels,aifiles,buildenv,git,fuzz,debugargs,afterbuild,opencode_tui,merge,deps}.lua
 ├── luasnippets/cpp.lua
 └── extras/gdbinit.d/init          -> copy to ~/.gdbinit.d/init
 project-template/                   -> sample CMake + GTest project to try everything
@@ -58,6 +58,12 @@ sudo apt install lazygit               # or: brew install lazygit / pacman -S la
 curl -fsSL https://opencode.ai/install | bash   # or: npm i -g opencode-ai
 opencode auth login                    # pick a provider once
 ```
+
+**Check what is missing:** `:Deps` lists every program this config uses (required ones and
+the optional ones per feature: faster builds, tests, fuzzing, coverage, profiling, AI,
+clipboard), `i` there or `:Deps install` installs the missing required ones (`:Deps install
+all`: the optional ones too; pacman, apt or brew, in a terminal), and `:checkhealth deps`
+shows the same with versions. A missing required program is also reported once after start.
 
 Requirements worth checking: **Neovim ≥ 0.10** (0.11 recommended), **gdb ≥ 14** (`gdb --version`;
 the DAP interpreter appeared in 14), CMake ≥ 3.21 for the presets, and a Nerd Font in your terminal.

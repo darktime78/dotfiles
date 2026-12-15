@@ -33,3 +33,23 @@ au("FileType", {
     end, { buffer = ev.buf, desc = "OpenCode: write commit message" })
   end,
 })
+
+-- programs this config uses (lua/util/deps.lua): :Deps, :Deps install [all], :checkhealth deps;
+-- a missing required one is reported once after start
+vim.api.nvim_create_user_command("Deps", function(cmd)
+  local deps = require("util.deps")
+  if cmd.fargs[1] == "install" then
+    deps.install(cmd.fargs[2] == "all")
+  else
+    deps.show()
+  end
+end, {
+  nargs = "*",
+  desc = "Programs this config needs: show / install",
+  complete = function(_, line)
+    return line:match("install%s") and { "all" } or { "install" }
+  end,
+})
+vim.defer_fn(function()
+  pcall(function() require("util.deps").startup_check() end)
+end, 3000)
