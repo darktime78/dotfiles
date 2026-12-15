@@ -109,6 +109,22 @@ Sway and i3 differ only where X11 needs other tools: polybar for waybar, dunst f
 `~/.local/bin` (`wm-lock`, `wm-power-menu`, `wm-screenshot`, `wm-dnd`, `wm-bar` …) work
 in both.
 
+## Black screen after waking up
+
+```sh
+sleep-check              # after a bad wake-up (power button, boot again): what went wrong
+sleep-check fix psr      # Intel: panel self refresh off (black but lit screen)
+sleep-check fix nvidia   # NVIDIA: keep video memory over sleep (install.sh does this)
+sleep-check fix deep     # S3 sleep instead of s2idle, if the laptop has it
+```
+
+It shows the GPUs (which one drives the screen), the sleep mode and the display errors
+of the last wake-up from the previous boot's log, and says which fix fits. Fixes change the
+kernel options (systemd-boot, GRUB or `/etc/kernel/cmdline`) and need a reboot;
+`sleep-check undo psr|deep` takes them back. Sway's own log: `~/.local/state/sway/sway.log`
+(the run before: `sway.log.old`). On laptops with NVIDIA, sway only uses the GPU of the
+built-in screen (`start-sway`).
+
 ## Docker apps
 
 `$mod+c` lists every app in `~/.config/docker/dockerfunc`: Enter starts it, or stops a

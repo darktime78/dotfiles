@@ -1,0 +1,234 @@
+#!/bin/bash
+#
+# sleep-check: why the screen stayed black after waking up, and fixes for it.
+#
+#   sleep-check              report: which GPU drives the screen, sleep mode, NVIDIA sleep
+#                            setup, and the errors of the last wake-up in the previous boot
+#                            (run it after a bad wake-up: power button, boot again, run it)
+#   sleep-check fix nvidia   NVIDIA: keep video memory over sleep (its suspend / resume
+#                            services and driver options)
+#   sleep-check fix psr      Intel: turn off panel self refresh, a common cause of a black
+#                            but lit screen after waking up
+#   sleep-check fix deep     sleep in S3 ("deep") instead of s2idle, if the laptop has it
+#   sleep-check undo psr|deep
+#
+# fix / undo use sudo; they take effect after a reboot.
+
+ROOT=${SLEEP_CHECK_ROOT:-} # tests: files under this folder, commands only printed
+me=$(readlink -f "$0")
+usage() { sed -n '3,/^$/p' "$me" | sed 's/^# \{0,1\}//'; exit "${1:-0}"; }
+die() { echo "sleep-check: $*" >&2; exit 1; }
+say() { printf '%s\n' "$*"; }
+run() { # a command that changes the system (only printed in tests)
+	if [[ -n $ROOT ]]; then echo "would run: $*"; else "$@"; fi
+}
+
+# ---------------------------------------------------------------- facts
+gpus() { # card<TAB>driver<TAB>connectors<TAB>name
+	local c drv con pci name
+	for c in /sys/class/drm/card[0-9]*; do
+		[[ $(basename "$c") == *-* ]] && continue
+		drv=$(basename "$(readlink -f "$c/device/driver")" 2>/dev/null)
+		con=$(cd /sys/class/drm && for x in "$(basename "$c")"-*; do [[ -e $x ]] && printf '%s ' "${x#*-}"; done)
+		pci=$(basename "$(readlink -f "$c/device")")
+		name=$(lspci -s "$pci" 2>/dev/null | sed -E 's/^[^ ]+ [^:]+: //')
+		printf '%s\t%s\t%s\t%s\n' "$(basename "$c")" "${drv:-?}" "${con% }" "${name:-$pci}"
+	done
+}
+screen_driver() { # driver of the GPU with the built-in screen (eDP / LVDS)
+	gpus | awk -F'\t' '$3 ~ /(eDP|LVDS)/ { print $2; exit }'
+}
+nvidia_loaded() { [[ -d /sys/module/nvidia ]]; }
+nvidia_installed() { compgen -G "$ROOT/usr/lib/systemd/system/nvidia-suspend.service" >/dev/null; }
+nvidia_param() { sed -n "s/^$1: *//p" /proc/driver/nvidia/params 2>/dev/null; }
+
+# the previous boot's log from the last wake-up on (journalctl needs the wheel /
+# systemd-journal group, or sudo)
+last_wake() { # [extra journalctl args]
+	local j
+	j=$(journalctl -b -1 -o short-precise --no-pager "$@" 2>/dev/null)
+	[[ -n $j ]] || j=$(sudo -n journalctl -b -1 -o short-precise --no-pager "$@" 2>/dev/null)
+	[[ -n $j ]] || return 1
+	awk '/PM: suspend exit|PM: resume|Waking up from system sleep|ACPI: PM: Waking up/ { n = NR; buf = "" }
+		{ buf = buf $0 "\n" } END { if (n) printf "%s", buf }' <<<"$j"
+}
+
+# ---------------------------------------------------------------- report
+report() {
+	local line drv con name card screen mode nv_err=0 drm_err=0 wake errs
+	say "== GPUs"
+	while IFS=$'\t' read -r card drv con name; do
+		printf '  %-6s %-8s %-28s %s\n' "$card" "$drv" "${con:-no outputs}" "$name"
+	done < <(gpus)
+	screen=$(screen_driver)
+	say "  built-in screen: ${screen:-not found} GPU"
+	if pgrep -x sway >/dev/null; then
+		say "  sway: $(tr '\0' ' ' </proc/"$(pgrep -nx sway)"/cmdline)   WLR_DRM_DEVICES=$(tr '\0' '\n' </proc/"$(pgrep -nx sway)"/environ 2>/dev/null | sed -n 's/^WLR_DRM_DEVICES=//p')"
+	fi
+
+	say "== Sleep"
+	mode=$(cat /sys/power/mem_sleep 2>/dev/null)
+	say "  mode: ${mode:-?}   ([x] is used; s2idle = modern standby, deep = S3)"
+	say "  kernel options: $(grep -oE '(i915|xe)\.[a-z_]+=[^ ]+|mem_sleep_default=[^ ]+|nvidia[a-z_-]*\.[A-Za-z_]+=[^ ]+' /proc/cmdline | tr '\n' ' ')"
+
+	if nvidia_installed || nvidia_loaded; then
+		say "== NVIDIA"
+		if nvidia_loaded; then
+			say "  driver loaded: $(cat /sys/module/nvidia/version 2>/dev/null)"
+			say "  PreserveVideoMemoryAllocations=$(nvidia_param PreserveVideoMemoryAllocations)  TemporaryFilePath=$(nvidia_param TemporaryFilePath)"
+		else
+			say "  driver installed but NOT loaded (dkms status: $(dkms status 2>/dev/null | grep -i nvidia | tr '\n' ' '))"
+		fi
+		for s in nvidia-suspend nvidia-hibernate nvidia-resume; do
+			printf '  %-17s %s\n' "$s" "$(systemctl is-enabled "$s.service" 2>/dev/null)"
+		done
+	fi
+
+	say "== Last wake-up in the previous boot"
+	if ! wake=$(last_wake -k); then
+		say "  no log of the previous boot (journalctl -b -1 needs the wheel group, or run with sudo)"
+	elif [[ -z $wake ]]; then
+		say "  the previous boot didn't wake up from sleep"
+	else
+		errs=$(grep -iE 'i915|xe |\bxe\]|nvidia|NVRM|drm|eDP|PSR|flip_done|underrun|GPU hang|timed out|Call Trace|WARNING|error|fail' <<<"$wake" |
+			grep -viE 'bluetooth|wlan|wifi|iwlwifi|usb |ACPI Error: AE_NOT_FOUND|firmware: failed to load.*(bt|ibt)' | head -25)
+		if [[ -n $errs ]]; then
+			sed 's/^/  /' <<<"$errs" | cut -c1-200
+		else
+			say "  no GPU / display errors after the last wake-up"
+		fi
+		grep -qiE 'NVRM|nvidia' <<<"$errs" && nv_err=1
+		grep -qiE 'i915|xe |\bxe\]|PSR|flip_done|underrun|eDP|\[drm\]' <<<"$errs" && drm_err=1
+	fi
+	local log=${XDG_STATE_HOME:-$HOME/.local/state}/sway/sway.log.old
+	if [[ -f $log ]]; then
+		say "== sway, the run before this one ($log)"
+		grep -iE 'error|fail|drm|output|gpu' "$log" | tail -n 8 | sed 's/^/  /' | cut -c1-200
+	fi
+
+	say "== What to do"
+	local any=0
+	if nvidia_loaded && [[ $(nvidia_param PreserveVideoMemoryAllocations) != 1 || $(systemctl is-enabled nvidia-suspend.service 2>/dev/null) != enabled ]]; then
+		say "  * NVIDIA sleep isn't set up: sleep-check fix nvidia"; any=1
+	elif ((nv_err)); then
+		say "  * NVIDIA errors on wake-up: sleep-check fix nvidia (if it says done already: sleep-check fix deep)"; any=1
+	fi
+	if [[ $screen == i915 || $screen == xe ]]; then
+		if ((drm_err)); then
+			say "  * Intel display errors on wake-up: sleep-check fix psr"; any=1
+		elif ((!any)); then
+			say "  * black but lit screen on Intel graphics: most often panel self refresh: sleep-check fix psr"; any=1
+		fi
+	fi
+	if [[ $mode == *'[s2idle]'* && $mode == *deep* ]]; then
+		say "  * if that doesn't help: sleep-check fix deep (S3 sleep: wakes up the old way)"
+	fi
+	say "  * next time it is black: Ctrl+Alt+F2. A text login there means the GPU works and"
+	say "    sway didn't come back; a black screen there too means the kernel's display driver."
+	say "    Then power button, boot, and run sleep-check again."
+}
+
+# ---------------------------------------------------------------- kernel options
+# add / remove PARAM on the kernel command line: /etc/kernel/cmdline (UKI), systemd-boot
+# entries, or GRUB
+cmdline() { # add|remove PARAM
+	local op=$1 p=$2 key=${2%%=*} done=0 f esp
+	edit() { # FILE SED-ADDRESS: edit the options on those lines
+		if [[ $op == add ]]; then
+			sed -i -E "${2}{ s/ ?${key//./\\.}=[^ \"]*//g; s/[[:space:]]*\$/ $p/ }" "$1"
+		else
+			sed -i -E "${2}s/ ?${key//./\\.}=[^ \"]*//g" "$1"
+		fi
+	}
+	if [[ -f $ROOT/etc/kernel/cmdline ]]; then
+		edit "$ROOT/etc/kernel/cmdline" ""
+		say "  /etc/kernel/cmdline: $(cat "$ROOT/etc/kernel/cmdline")"
+		run mkinitcpio -P >/dev/null
+		done=1
+	fi
+	for esp in "$ROOT/boot" "$ROOT/efi" "$ROOT/boot/efi"; do
+		for f in "$esp"/loader/entries/*.conf; do
+			[[ -f $f ]] && grep -q '^options' "$f" || continue
+			edit "$f" "/^options/"
+			say "  ${f#"$ROOT"}: $(grep '^options' "$f")"
+			done=1
+		done
+	done
+	if ((!done)) && [[ -f $ROOT/etc/default/grub ]]; then
+		f=$ROOT/etc/default/grub
+		grep -q '^GRUB_CMDLINE_LINUX_DEFAULT=' "$f" || echo 'GRUB_CMDLINE_LINUX_DEFAULT=""' >>"$f"
+		if [[ $op == add ]]; then
+			sed -i -E "/^GRUB_CMDLINE_LINUX_DEFAULT=/{ s/ ?${key//./\\.}=[^ \"]*//g; s/\"\$/ $p\"/; s/=\" /=\"/ }" "$f"
+		else
+			sed -i -E "/^GRUB_CMDLINE_LINUX_DEFAULT=/s/ ?${key//./\\.}=[^ \"]*//g" "$f"
+		fi
+		say "  /etc/default/grub: $(grep '^GRUB_CMDLINE_LINUX_DEFAULT=' "$f")"
+		run grub-mkconfig -o /boot/grub/grub.cfg >/dev/null
+		done=1
+	fi
+	((done)) || die "no boot loader config found (systemd-boot entries, /etc/kernel/cmdline or GRUB): add '$p' to the kernel options by hand"
+}
+
+as_root() { # re-run this command with sudo
+	[[ -n $ROOT || $(id -u) == 0 ]] && return
+	exec sudo "$me" "$@"
+}
+
+fix_nvidia() {
+	nvidia_installed || nvidia_loaded || die "no NVIDIA driver installed"
+	mkdir -p "$ROOT/etc/modprobe.d"
+	cat >"$ROOT/etc/modprobe.d/nvidia-sleep.conf" <<'EOF'
+# sleep-check fix nvidia: keep all video memory over sleep / hibernation (saved to disk in
+# /var/tmp, not to RAM), with the nvidia-suspend / -hibernate / -resume services
+options nvidia NVreg_PreserveVideoMemoryAllocations=1 NVreg_TemporaryFilePath=/var/tmp
+EOF
+	say "  /etc/modprobe.d/nvidia-sleep.conf written"
+	run systemctl enable nvidia-suspend.service nvidia-hibernate.service nvidia-resume.service
+	# the driver in the initramfs reads its options from there
+	if grep -qE '^MODULES=\(.*nvidia' "$ROOT/etc/mkinitcpio.conf" 2>/dev/null; then
+		run mkinitcpio -P >/dev/null
+	fi
+	say "done: reboot, then try sleep again"
+}
+
+fix_psr() {
+	local drv
+	drv=$(screen_driver)
+	case $drv in
+	i915 | xe) ;;
+	*) [[ -n ${SLEEP_CHECK_DRIVER:-} ]] && drv=$SLEEP_CHECK_DRIVER || die "the built-in screen isn't on Intel graphics (${drv:-none found}): psr doesn't apply" ;;
+	esac
+	cmdline "$1" "$drv.enable_psr=0"
+	say "done: reboot, then try sleep again (a little more power use while the screen is on)"
+}
+
+fix_deep() {
+	if [[ $1 == add ]] && ! grep -qw deep /sys/power/mem_sleep 2>/dev/null && [[ -z $ROOT ]]; then
+		die "this laptop has no S3 sleep (/sys/power/mem_sleep: $(cat /sys/power/mem_sleep 2>/dev/null)); some firmware has it as a setting (Sleep State: Linux)"
+	fi
+	cmdline "$1" "mem_sleep_default=deep"
+	say "done: reboot, then try sleep again"
+}
+
+case ${1:-} in
+"") report ;;
+fix)
+	[[ ${2:-} =~ ^(nvidia|psr|deep)$ ]] || usage 2
+	as_root "$@"
+	case $2 in
+	nvidia) fix_nvidia ;;
+	psr) fix_psr add ;;
+	deep) fix_deep add ;;
+	esac
+	;;
+undo)
+	[[ ${2:-} =~ ^(psr|deep)$ ]] || usage 2
+	as_root "$@"
+	case $2 in
+	psr) fix_psr remove ;;
+	deep) fix_deep remove ;;
+	esac
+	;;
+-h | --help | help) usage ;;
+*) usage 2 ;;
+esac

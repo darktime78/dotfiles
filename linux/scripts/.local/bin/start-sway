@@ -1,0 +1,41 @@
+#!/bin/bash
+#
+# start-sway: start sway from the tty1 login (.zshrc), with a log and the right GPU.
+#
+#   log: ~/.local/state/sway/sway.log (the run before: sway.log.old; sleep-check shows it)
+#   laptops with Intel / AMD graphics plus NVIDIA: sway only uses the GPU of the built-in
+#   screen (WLR_DRM_DEVICES). The NVIDIA one stays free for prime-run / CUDA, and waking up
+#   doesn't depend on it. With the NVIDIA driver loaded sway also needs --unsupported-gpu,
+#   or it refuses to start.
+
+state=${XDG_STATE_HOME:-$HOME/.local/state}/sway
+mkdir -p "$state"
+[[ -f $state/sway.log ]] && mv -f "$state/sway.log" "$state/sway.log.old"
+
+screen="" other="" nvidia=0
+for c in /sys/class/drm/card[0-9]*; do
+	[[ $(basename "$c") == *-* ]] && continue # connectors: card0-eDP-1
+	drv=$(basename "$(readlink -f "$c/device/driver")" 2>/dev/null)
+	case $drv in
+	nvidia) nvidia=1 ;;
+	"") ;;
+	*)
+		if compgen -G "$c-eDP-*" >/dev/null || compgen -G "$c-LVDS-*" >/dev/null; then
+			screen=/dev/dri/$(basename "$c")
+		elif [[ -z $other && $(cat "$c/device/boot_vga" 2>/dev/null) == 1 ]]; then
+			other=/dev/dri/$(basename "$c")
+		fi
+		;;
+	esac
+done
+gpu=${screen:-$other}
+if ((nvidia)) && [[ -n $gpu && -z ${WLR_DRM_DEVICES:-} ]]; then
+	export WLR_DRM_DEVICES=$gpu
+fi
+
+args=()
+grep -q '^nvidia ' /proc/modules 2>/dev/null && args+=(--unsupported-gpu)
+{
+	echo "start-sway: $(date '+%F %T')  GPU: ${WLR_DRM_DEVICES:-all}  ${args[*]}"
+} >"$state/sway.log"
+exec sway "${args[@]}" "$@" 2>>"$state/sway.log"

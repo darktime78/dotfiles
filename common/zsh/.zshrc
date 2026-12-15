@@ -47,7 +47,8 @@ if (( !is_darwin )) && [[ $(tty) == /dev/tty1 && -z $DISPLAY && -z $WAYLAND_DISP
 	profile=$(cat ~/.config/dotfiles/profile 2>/dev/null)
 	case ${profile:-wayland} in
 	i3) (( $+commands[startx] )) && { echo "Starting i3..."; exec startx; } ;;
-	*) (( $+commands[sway] )) && { echo "Starting sway..."; exec sway 2>/dev/null; } ;;
+	# start-sway (linux/scripts): log in ~/.local/state/sway, the right GPU on NVIDIA laptops
+	*) (( $+commands[sway] )) && { echo "Starting sway..."; (( $+commands[start-sway] )) && exec start-sway; exec sway 2>/dev/null; } ;;
 	esac
 fi
 

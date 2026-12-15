@@ -236,6 +236,11 @@ packages_arch() {
 		info "package builds (makepkg, yay) on every thread: /etc/makepkg.conf.d/jobs.conf"
 		run sudo install -Dm644 "$jobs" /etc/makepkg.conf.d/jobs.conf || warn "could not write /etc/makepkg.conf.d/jobs.conf"
 	fi
+	# NVIDIA: keep video memory over sleep (black screen after waking up otherwise)
+	if [[ -f /usr/lib/systemd/system/nvidia-suspend.service && ! -f /etc/modprobe.d/nvidia-sleep.conf ]]; then
+		info "NVIDIA sleep: video memory kept over sleep (sleep-check fix nvidia)"
+		run "$REPO/linux/scripts/.local/bin/sleep-check" fix nvidia || warn "sleep-check fix nvidia failed"
+	fi
 	info "pacman: ${#repo[@]} packages (also updates the system: Arch has no partial upgrades)"
 	local confirm=()
 	((YES)) && confirm=(--noconfirm)

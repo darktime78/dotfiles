@@ -486,8 +486,17 @@ EOF
 	mkinitcpio -P
 	install_bootloader
 
+	if [[ $WANT_NVIDIA == 1 ]]; then
+		# keep all video memory over sleep: without it the screen can stay black after waking
+		# up (same as linux/scripts sleep-check fix nvidia)
+		printf '%s\n' '# keep all video memory over sleep / hibernation (sleep-check fix nvidia)' \
+			'options nvidia NVreg_PreserveVideoMemoryAllocations=1 NVreg_TemporaryFilePath=/var/tmp' \
+			>/etc/modprobe.d/nvidia-sleep.conf
+	fi
+
 	step "Services"
 	local svc=(NetworkManager systemd-timesyncd fstrim.timer)
+	[[ $WANT_NVIDIA == 1 ]] && svc+=(nvidia-suspend nvidia-hibernate nvidia-resume)
 	((WANT_DESKTOP)) && svc+=(bluetooth)
 	((WANT_DOCKER)) && svc+=(docker)
 	((WANT_APPS)) && svc+=(cups)
