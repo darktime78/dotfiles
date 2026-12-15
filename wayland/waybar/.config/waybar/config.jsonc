@@ -250,6 +250,7 @@
       "return-type": "json",
       "interval": 60,
       "format": "<span background='#6e4555' foreground='#2f343f'>\ue0b8</span><span background='#6e4555' foreground='#000000' font_family='Hack Nerd Font Propo'>\uf063</span><span background='#4e3c43' foreground='#6e4555'>\ue0b8</span><span background='#4e3c43' foreground='#eef6eb'>{}</span><span background='#6e4555' foreground='#4e3c43'>\ue0b8</span><span background='#6e4555' foreground='#000000' font_family='Hack Nerd Font Propo'>\uf062</span><span background='#4e3c43' foreground='#6e4555'>\ue0b8</span><span background='#4e3c43' foreground='#eef6eb'>{alt}</span><span background='#2f343f' foreground='#4e3c43'>\ue0b8</span>",
+      "on-click": "alacritty --class fwstats -e sh -c '$HOME/.local/bin/docker-firewall counters; echo; read -r -p \"Enter: close \" x'",
       "on-click-right": "$HOME/.local/bin/net-total-reset"
     },
     "bluetooth": {

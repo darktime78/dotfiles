@@ -3,7 +3,10 @@
 # net-total: network traffic since the last reset (net-total-reset, or right click on
 # the bar module). Shell builtins only, no cat/bc/numfmt processes.
 #
-#   net-total [interface]           JSON for waybar
+#   net-total [interface]           JSON for waybar; the tooltip also shows the firewall:
+#                                   SSH attempts and bans, dropped traffic, the containers'
+#                                   VPN mode (from /run/firewall-stats, written by
+#                                   docker-vpn-guard: docker-firewall install)
 #   net-total --plain [interface]   "1.2G 340.5M" for polybar
 # Default interface: the one of the default route.
 
@@ -44,5 +47,35 @@ human() {
 human down $(( rx - rx0 ))
 human up $(( tx - tx0 ))
 ((PLAIN)) && { echo "$down $up"; exit 0; }
-printf '{"text": "%s", "alt": "%s", "tooltip": "%s since reset: down %s, up %s\\nRight click: reset"}\n' \
-	"$down" "$up" "$IFACE" "$down" "$up"
+
+# firewall: key=value lines from docker-vpn-guard (root) for JSON + Pango
+FW=${FIREWALL_STATS:-/run/firewall-stats}
+fw="" class="" mark=""
+if [[ -r $FW ]]; then
+	declare -A f=()
+	while IFS='=' read -r k v; do [[ -n $k ]] && f[$k]=$v; done <"$FW"
+	# esc VAR TEXT: for Pango inside a JSON string, into VAR (no subshell)
+	esc() { local s=${2//&/&amp;}; s=${s//</&lt;}; s=${s//>/&gt;}; s=${s//\\/\\\\}; printf -v "$1" '%s' "${s//\"/\\\"}"; }
+	bans=${f[bans]:-0}
+	read -r -a ips <<<"${f[ban_list]:-}"
+	list=${ips[*]:0:5}
+	(( bans > 5 )) && list+=" …"
+	esc list "$list"
+	esc why "${f[why]:-}"
+	fw="\\n\\n<b>Firewall</b> (from outside only SSH)"
+	fw+="\\nSSH let in: ${f[ssh_accepted]:-0}   over the limit: ${f[ssh_flood]:-0}"
+	fw+="\\nbanned now: $bans${list:+ ($list)}   their packets: ${f[ssh_banned]:-0}"
+	fw+="\\nother incoming dropped: ${f[in_dropped]:-0}   to Docker ports: ${f[published_dropped]:-0}"
+	fw+="\\n<b>Containers</b>: ${f[mode]:-?}, $why"
+	if [[ ${f[mode]} == blocked ]]; then
+		fw+=" · dropped ${f[vpn_dropped]:-0}"
+		class=blocked mark=" ⛔"
+	fi
+	fw+="\\nClick: all counters and the log"
+elif [[ -e /usr/local/bin/docker-vpn-guard ]]; then
+	fw="\\n\\nFirewall: no data (systemctl status docker-vpn-guard)"
+else
+	fw="\\n\\nFirewall: not set up (docker-firewall install)"
+fi
+printf '{"text": "%s", "alt": "%s%s", "class": "%s", "tooltip": "%s since reset: down %s, up %s\\nRight click: reset%s"}\n' \
+	"$down" "$up" "$mark" "$class" "$IFACE" "$down" "$up" "$fw"

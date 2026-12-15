@@ -148,6 +148,11 @@ docker-firewall counters  # SSH attempts, bans, dropped traffic, the last droppe
 docker-firewall unban IP  # trust IP (never banned) · reset (counters to 0)
 ```
 
+On the bar, the traffic arrows (↓↑ since the reset) show the firewall in their tooltip: SSH
+let in / over the limit, addresses banned now, dropped incoming traffic and Docker ports,
+the containers' VPN mode (⛔ next to the numbers while they are blocked). A click opens all
+counters and the last dropped attempts (asks for the sudo password).
+
 - `/etc/nftables.conf`: from outside only SSH (port 22) gets in, Docker's published ports
   (`-p 8080:80`, which Docker opens to everyone) included; the host and its containers can
   still use them. More than 10 SSH attempts a minute from one address bans it for an hour

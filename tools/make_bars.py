@@ -44,6 +44,9 @@ REDGE = ''         # ...and lower-left triangle
 
 ICON_FONT = 'Hack Nerd Font Propo'   # icons: proportional, so never cut off
 NMTUI = "alacritty --class nmtui -e nmtui"   # floating, see sway / i3 config
+# firewall counters, bans and the last dropped attempts (asks for the sudo password)
+FWSTATS = (f"alacritty --class fwstats -e sh -c '{BIN}/docker-firewall counters; echo; "
+           "read -r -p \"Enter: close \" x'")
 
 # Workspace icons (Nerd Fonts; checked against glyphnames.json)
 WS = {
@@ -296,13 +299,16 @@ def waybar():
             "tooltip-format": "{ifname}: {ipaddr}/{cidr} via {gwaddr}",
             "tooltip-format-wifi": "{essid} {frequency} GHz\n{ifname}: {ipaddr}/{cidr} via {gwaddr}",
         },
-        # traffic since the last reset (right click = reset), every 30 s
+        # traffic since the last reset (right click = reset), every 60 s; the tooltip also
+        # shows the firewall (SSH attempts, bans, drops, the containers' VPN mode), a click
+        # all its counters
         "custom/downloaded": {
             "exec": f"{BIN}/net-total",
             "signal": 8,  # net-total-reset refreshes it at once
             "return-type": "json",
             "interval": 60,
             "format": pango(seg2(PLUM, I['total_down'], "{}", I['total_up'], "{alt}")),
+            "on-click": FWSTATS,
             "on-click-right": f"{BIN}/net-total-reset",
         },
         # D-Bus events, no polling
@@ -486,6 +492,7 @@ def polybar():
     mods['traffic'] = status(60, "traffic", Q(poly(seg2(PLUM, I['total_down'], "@DOWN@",
                                                          I['total_up'], "@UP@"))))
     mods['traffic']["click-right"] = f"{BIN}/net-total-reset"
+    mods['traffic']["click-left"] = FWSTATS
     mods['bluetooth'] = status(30, "bluetooth", Q(S(PLUM, I['bt'], "down")),
                                Q(S(PLUM, I['bt'], "on")), Q(S(PLUM, I['bt'], "Con: @N@")))
     mods['bluetooth']["click-left"] = "alacritty --class bluetoothctl -e bluetoothctl"

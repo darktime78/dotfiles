@@ -37,6 +37,8 @@ CONF=${DOCKER_VPN_GUARD_CONF:-/etc/docker-vpn-guard.conf}
 
 TABLE=docker_vpn
 STATE=${DOCKER_VPN_GUARD_STATE:-/run/docker-vpn-guard.state}
+# firewall counters for the bar (readable by everyone; the bar can't run nft): key=value
+STATS=${DOCKER_VPN_GUARD_STATS:-/run/firewall-stats}
 
 # a VPN interface that is up (from /sys: no iproute2 needed)
 tunnel_up() {
@@ -147,6 +149,25 @@ decide() { # sets MODE, WHY; uses LAST_UP
 	fi
 }
 
+write_stats() {
+	{
+		echo "mode=$MODE"
+		echo "why=$WHY"
+		nft list counters table inet host 2>/dev/null | awk '
+			/counter [A-Za-z0-9_]+ \{/ { n = $2 }
+			/^[ \t]*packets [0-9]/ && n != "" { print n "=" $2; n = "" }'
+		nft list chain inet "$TABLE" mode 2>/dev/null | awk '
+			{ for (i = 1; i < NF; i++) if ($i == "packets") s += $(i + 1) } END { print "vpn_dropped=" s + 0 }'
+		{ nft list set inet host ssh_ban4; nft list set inet host ssh_ban6; } 2>/dev/null | awk '
+			/elements = \{/ { e = 1; sub(/.*elements = \{/, "") }
+			e { t = $0; if (t ~ /\}/) { sub(/\}.*/, "", t); e = 0 } line = line "," t }
+			END { n = split(line, a, ","); list = ""; c = 0
+				for (i = 1; i <= n; i++) { split(a[i], w, " "); if (w[1] != "") { c++; list = list (list ? " " : "") w[1] } }
+				print "bans=" c; print "ban_list=" list }'
+		echo "updated=$(date +%s)"
+	} >"$STATS.tmp" && mv -f "$STATS.tmp" "$STATS"
+}
+
 run() {
 	LAST_UP=0 MODE="" WHY=""
 	local cur="" sig="" why="" now_sig
@@ -167,6 +188,12 @@ run() {
 		if [[ $WHY != "$why" ]]; then
 			printf '%s\n%s\n%s\n' "$MODE" "$WHY" "$(date '+%F %T')" >"$STATE.tmp" && mv -f "$STATE.tmp" "$STATE"
 			why=$WHY
+			last_stats=-100 # now
+		fi
+		# counters for the bar every 10 s (and at once when the mode changes)
+		if ((SECONDS - ${last_stats:--100} >= 10)); then
+			write_stats
+			last_stats=$SECONDS
 		fi
 		sleep "$INTERVAL" &
 		wait $!
@@ -175,7 +202,7 @@ run() {
 
 clear_rules() {
 	nft delete table inet "$TABLE" 2>/dev/null
-	rm -f "$STATE"
+	rm -f "$STATE" "$STATS"
 	return 0
 }
 

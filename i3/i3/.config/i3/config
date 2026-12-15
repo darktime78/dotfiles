@@ -216,7 +216,7 @@ assign [class="(?i)^(resolve|kdenlive|shotcut)$"] $wspace10
 
 for_window [class="(?i)(pavucontrol|blueman-manager|nm-connection-editor|gnome-calculator)"] floating enable
 for_window [class="(?i)(tor browser|virtualbox)"] floating enable
-for_window [class="^(nmtui|bluetoothctl)$"] floating enable, resize set 760 520
+for_window [class="^(nmtui|bluetoothctl|fwstats)$"] floating enable, resize set 760 520
 for_window [window_role="(pop-up|dialog)"] floating enable
 
 
