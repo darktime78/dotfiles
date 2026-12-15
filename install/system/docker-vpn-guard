@@ -1,0 +1,192 @@
+#!/bin/bash
+#
+# docker-vpn-guard: Docker containers follow AmneziaVPN (root service docker-vpn-guard.service,
+# installed by `docker-firewall install` as /usr/local/bin/docker-vpn-guard).
+#
+# Containers on Docker networks (docker0, br-*) reach the internet in one of two modes:
+#   open     the VPN tunnel is up (their traffic goes through it, like the host's), or
+#            AmneziaVPN is not in use: the normal network, DNS works
+#   blocked  the VPN should be on but its tunnel is down (connection lost, reconnecting):
+#            nothing leaves for the internet, DNS included. Other containers and the LAN
+#            (10/8, 172.16/12, 192.168/16) still work, so do containers -> host.
+#
+# "Should be on":
+#   * AmneziaVPN's kill switch is active (its amnvpn.*blockAll firewall chain has rules).
+#     Turn it on in AmneziaVPN: Settings -> Connection -> Kill switch. It keeps blocking while
+#     the connection is lost and stops when you disconnect, so the containers do the same.
+#   * without it: the tunnel went away less than GRACE seconds ago and the AmneziaVPN app
+#     still runs (a reconnect). After GRACE, or when the app is closed: open.
+# Containers with --net host (most desktop apps here) send from the host itself: they are
+# found by their cgroup instead. `docker-firewall install` puts every container under
+# docker.slice (daemon.json "cgroup-parent"), and sockets of that cgroup get the same rules.
+#
+#   docker-vpn-guard run      the service (checks every INTERVAL seconds)
+#   docker-vpn-guard status   mode and why
+#   docker-vpn-guard clear    remove the rules (the service does it when it stops)
+#
+# Settings: /etc/docker-vpn-guard.conf
+
+TUNNELS="amn0* tun0* tun2*" # AmneziaVPN: AmneziaWG / WireGuard, OpenVPN, Xray (its own list)
+GRACE=90
+INTERVAL=2
+ALLOW_LAN=1
+SLICE=docker.slice # Docker's cgroup-parent: --net host containers
+CONF=${DOCKER_VPN_GUARD_CONF:-/etc/docker-vpn-guard.conf}
+# shellcheck source=/dev/null
+[[ -r $CONF ]] && source "$CONF"
+
+TABLE=docker_vpn
+STATE=${DOCKER_VPN_GUARD_STATE:-/run/docker-vpn-guard.state}
+
+# a VPN interface that is up (from /sys: no iproute2 needed)
+tunnel_up() {
+	local d n p
+	for d in /sys/class/net/*; do
+		n=${d##*/}
+		for p in $TUNNELS; do
+			# shellcheck disable=SC2053 # $p is a pattern
+			if [[ $n == $p ]] && (($(cat "$d/flags" 2>/dev/null || echo 0) & 1)); then
+				echo "$n"
+				return 0
+			fi
+		done
+	done
+	return 1
+}
+
+# AmneziaVPN's kill switch: a non-empty amnvpn.*blockAll chain
+killswitch_on() {
+	nft list ruleset 2>/dev/null | awk '
+		/chain amnvpn[.a-zA-Z0-9]*blockAll[ \t]*\{/ { inside = 1; n = 0; next }
+		inside && /^[ \t]*\}/ { if (n) found = 1; inside = 0; next }
+		inside && NF { n++ }
+		END { exit !found }'
+}
+
+app_running() { pgrep -x AmneziaVPN >/dev/null 2>&1; }
+
+# the containers' cgroup, if it exists (nft needs it to exist when the rule is loaded); its
+# inode is part of the signature: a re-created cgroup needs the rules loaded again
+slice_dir() { [[ -n $SLICE && -d /sys/fs/cgroup/$SLICE ]] && echo "/sys/fs/cgroup/$SLICE"; }
+signature() { # MODE
+	local d
+	d=$(slice_dir) && echo "$1 $(stat -c %i "$d")" || echo "$1 -"
+}
+
+table_rules() { # MODE: the whole table
+	local verdict=accept lan=""
+	[[ $1 == blocked ]] && verdict=drop
+	((ALLOW_LAN)) && lan='
+		ip daddr @lan4 accept
+		ip6 daddr @lan6 accept'
+	local host=""
+	slice_dir >/dev/null && host="
+	# --net host containers: their sockets are in the $SLICE cgroup
+	chain output {
+		type filter hook output priority filter - 5; policy accept;
+		socket cgroupv2 level 1 \"$SLICE\" jump from_host_containers
+	}
+	chain from_host_containers {
+		oif \"lo\" accept
+		oifname \"docker0\" accept
+		oifname \"br-*\" accept
+		meta l4proto { tcp, udp } th dport { 53, 853 } jump mode$lan
+		jump mode
+	}"
+	cat <<EOF
+table inet $TABLE
+delete table inet $TABLE
+table inet $TABLE {
+	set lan4 { type ipv4_addr; flags interval; elements = { 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 169.254.0.0/16 } }
+	set lan6 { type ipv6_addr; flags interval; elements = { fc00::/7, fe80::/10 } }
+
+	# containers -> elsewhere
+	chain forward {
+		type filter hook forward priority filter - 5; policy accept;
+		iifname "docker0" jump from_containers
+		iifname "br-*" jump from_containers
+	}
+	# containers -> DNS on the host (a resolver there would ask the internet for them)
+	chain input {
+		type filter hook input priority filter - 5; policy accept;
+		iifname "docker0" meta l4proto { tcp, udp } th dport 53 jump mode
+		iifname "br-*" meta l4proto { tcp, udp } th dport 53 jump mode
+	}
+	chain from_containers {
+		oifname "docker0" accept
+		oifname "br-*" accept
+		meta l4proto { tcp, udp } th dport { 53, 853 } jump mode$lan
+		jump mode
+	}$host
+	# open: accept, blocked: drop
+	chain mode {
+		$verdict
+	}
+}
+EOF
+}
+
+apply() { # MODE
+	table_rules "$1" | nft -f - || return 1
+}
+
+decide() { # sets MODE, WHY; uses LAST_UP
+	local now t
+	now=$(date +%s)
+	if t=$(tunnel_up); then
+		LAST_UP=$now MODE=open WHY="VPN up ($t)"
+	elif killswitch_on; then
+		MODE=blocked WHY="VPN tunnel down, AmneziaVPN kill switch on"
+	elif ((LAST_UP && now - LAST_UP < GRACE)) && app_running; then
+		MODE=blocked WHY="VPN tunnel gone $((now - LAST_UP)) s ago, AmneziaVPN still running (reconnecting?)"
+	else
+		MODE=open WHY="no VPN: normal network"
+	fi
+}
+
+run() {
+	LAST_UP=0 MODE="" WHY=""
+	local cur="" sig="" why="" now_sig
+	trap 'clear_rules; exit 0' TERM INT
+	# keep the containers' slice even while no container runs (systemd would remove an
+	# empty one, and a new one needs the rules loaded again)
+	[[ -n $SLICE ]] && command -v systemctl >/dev/null && systemctl start "$SLICE" 2>/dev/null
+	while :; do
+		decide
+		now_sig=$(signature "$MODE")
+		# also re-create the table if someone flushed the ruleset
+		if [[ $now_sig != "$sig" ]] || ! nft list table inet "$TABLE" >/dev/null 2>&1; then
+			if apply "$MODE"; then
+				[[ $MODE != "$cur" ]] && echo "docker containers: $MODE ($WHY)"
+				cur=$MODE sig=$now_sig
+			fi
+		fi
+		if [[ $WHY != "$why" ]]; then
+			printf '%s\n%s\n%s\n' "$MODE" "$WHY" "$(date '+%F %T')" >"$STATE.tmp" && mv -f "$STATE.tmp" "$STATE"
+			why=$WHY
+		fi
+		sleep "$INTERVAL" &
+		wait $!
+	done
+}
+
+clear_rules() {
+	nft delete table inet "$TABLE" 2>/dev/null
+	rm -f "$STATE"
+	return 0
+}
+
+case ${1:-} in
+run) run ;;
+clear) clear_rules ;;
+status)
+	if [[ -r $STATE ]]; then
+		{ read -r m; read -r w; read -r t; } <"$STATE"
+		echo "containers: $m — $w (since $t)"
+	else
+		echo "docker-vpn-guard is not running (systemctl status docker-vpn-guard)"
+	fi
+	;;
+rules) table_rules "${2:-open}" ;; # for tests
+*) sed -n '3,/^$/p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+esac

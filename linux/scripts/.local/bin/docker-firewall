@@ -1,0 +1,182 @@
+#!/bin/bash
+#
+# docker-firewall: nftables that works with Docker, and Docker containers that follow
+# AmneziaVPN.
+#
+#   docker-firewall install    (sudo) set it up:
+#     * /etc/nftables.conf without "flush ruleset" (reloading it used to wipe Docker's rules),
+#       containers may reach the host; old file kept as /etc/nftables.conf.bak-DATE
+#     * docker-vpn-guard.service: VPN connected -> containers go through it; VPN lost while
+#       it should be on -> containers get no internet (no leak); no VPN -> normal network
+#     * Docker DNS for containers (daemon.json "dns"): servers that work with and without
+#       the VPN, so names resolve after it goes off too (DOCKER_DNS="1.1.1.1 8.8.8.8");
+#       every container in the cgroup docker.slice ("cgroup-parent"), so the guard covers
+#       --net host containers too
+#   docker-firewall status     what is set up, the containers' mode and why
+#   docker-firewall test       a container asks DNS and the internet; its public IP vs yours
+#   docker-firewall uninstall  (sudo) remove the guard (nftables.conf and DNS stay)
+#
+# For containers to be blocked for as long as the connection is lost, turn on AmneziaVPN's
+# kill switch (Settings -> Connection -> Kill switch); without it they are blocked 90 s.
+
+me=$(readlink -f "$0")
+REPO=$(cd "$(dirname "$me")/../../../.." && pwd)
+SYS=$REPO/install/system
+DNS=${DOCKER_DNS:-1.1.1.1 8.8.8.8}
+
+usage() { sed -n '3,/^$/p' "$me" | sed 's/^# \{0,1\}//'; exit "${1:-0}"; }
+die() { echo "docker-firewall: $*" >&2; exit 1; }
+say() { printf '%s\n' "$*"; }
+as_root() { [[ $(id -u) == 0 ]] || exec sudo DOCKER_DNS="$DNS" "$me" "$@"; }
+
+install_nft() {
+	command -v nft >/dev/null && return
+	if command -v pacman >/dev/null; then pacman -S --needed --noconfirm nftables
+	elif command -v apt-get >/dev/null; then apt-get install -y nftables
+	else die "install nftables first"; fi
+}
+
+firewall() {
+	local f=/etc/nftables.conf bak fam name
+	if cmp -s "$SYS/nftables.conf" "$f"; then
+		say "  /etc/nftables.conf: up to date"
+	else
+		if [[ -f $f ]]; then
+			bak=$f.bak-$(date +%F-%H%M%S)
+			cp -a "$f" "$bak"
+			say "  /etc/nftables.conf: old one saved as $bak"
+			# its tables are still loaded (Arch's "inet filter" drops forwarded traffic): remove
+			# them, but never Docker's (ip / ip6 filter, nat) or AmneziaVPN's
+			while read -r fam name; do
+				case "$fam $name" in "ip filter" | "ip nat" | "ip6 filter" | "ip6 nat" | *" host") continue ;; esac
+				nft delete table "$fam" "$name" 2>/dev/null && say "  removed the old table $fam $name"
+			done < <(sed -nE 's/^[[:space:]]*table[[:space:]]+(ip|ip6|inet|arp|bridge|netdev)[[:space:]]+([A-Za-z0-9_-]+).*/\1 \2/p' "$f" | sort -u)
+		fi
+		install -m 644 "$SYS/nftables.conf" "$f"
+		say "  /etc/nftables.conf: installed (host firewall; Docker's and AmneziaVPN's rules stay)"
+	fi
+	mkdir -p /etc/nftables.d
+	nft -f "$f" || die "nft -f $f failed"
+	systemctl enable -q nftables.service 2>/dev/null
+	say "  nftables.service: enabled; your own rules go in /etc/nftables.d/*.nft"
+}
+
+guard() {
+	install -m 755 "$SYS/docker-vpn-guard" /usr/local/bin/docker-vpn-guard
+	install -m 644 "$SYS/docker-vpn-guard.service" /etc/systemd/system/docker-vpn-guard.service
+	if [[ ! -f /etc/docker-vpn-guard.conf ]]; then
+		cat >/etc/docker-vpn-guard.conf <<'EOF'
+# docker-vpn-guard settings (docker-firewall status shows the result)
+# VPN interfaces (shell patterns): AmneziaWG, OpenVPN, Xray
+#TUNNELS="amn0* tun0* tun2*"
+# without AmneziaVPN's kill switch: block this long (s) after the tunnel goes away while
+# the app still runs, then assume you disconnected
+#GRACE=90
+# containers may reach the LAN (10/8, 172.16/12, 192.168/16) while blocked: 1 / 0
+#ALLOW_LAN=1
+EOF
+	fi
+	systemctl daemon-reload
+	systemctl enable -q docker-vpn-guard.service
+	systemctl restart docker-vpn-guard.service
+	say "  docker-vpn-guard.service: running"
+}
+
+# daemon.json: "dns" (works with and without the VPN) and "cgroup-parent" (every container,
+# --net host ones too, in docker.slice, where docker-vpn-guard finds their traffic)
+docker_daemon() {
+	local f=/etc/docker/daemon.json want tmp
+	command -v dockerd >/dev/null || { say "  Docker not installed: skipped"; return; }
+	command -v jq >/dev/null || { say "  jq missing: set \"dns\" and \"cgroup-parent\" in $f by hand"; return; }
+	want=$(printf '%s\n' $DNS | jq -R . | jq -sc .)
+	mkdir -p /etc/docker
+	[[ -s $f ]] || echo '{}' >"$f"
+	jq -e . "$f" >/dev/null 2>&1 || die "$f is not valid JSON"
+	tmp=$(mktemp)
+	jq --argjson d "$want" '.dns = $d | .["cgroup-parent"] = "docker.slice"' "$f" >"$tmp"
+	if [[ $(jq -S . "$f") == "$(jq -S . "$tmp")" ]]; then
+		rm -f "$tmp"
+		say "  daemon.json: DNS $DNS, containers in docker.slice (already)"
+		return
+	fi
+	cp "$f" "$f.bak-$(date +%F-%H%M%S)" && install -m 644 "$tmp" "$f"
+	rm -f "$tmp"
+	say "  daemon.json: DNS $DNS, containers in docker.slice (the old file kept as $f.bak-*)"
+	if [[ -z $(docker ps -q 2>/dev/null) ]]; then
+		systemctl restart docker && say "  Docker restarted"
+	else
+		say "  containers are running: restart Docker later (sudo systemctl restart docker);"
+		say "  until then and until they are started again, they are not in docker.slice"
+	fi
+}
+
+status() {
+	local t ks
+	say "== nftables"
+	printf '  service: %s / %s\n' "$(systemctl is-enabled nftables.service 2>/dev/null)" "$(systemctl is-active nftables.service 2>/dev/null)"
+	if cmp -s "$SYS/nftables.conf" /etc/nftables.conf 2>/dev/null; then
+		say "  /etc/nftables.conf: from the dotfiles"
+	elif grep -q '^[[:space:]]*flush ruleset' /etc/nftables.conf 2>/dev/null; then
+		say "  /etc/nftables.conf: has \"flush ruleset\": reloading it wipes Docker's rules (docker-firewall install)"
+	else
+		say "  /etc/nftables.conf: your own"
+	fi
+	say "== Containers and the VPN"
+	if command -v docker-vpn-guard >/dev/null; then
+		printf '  guard: %s / %s\n' "$(systemctl is-enabled docker-vpn-guard.service 2>/dev/null)" "$(systemctl is-active docker-vpn-guard.service 2>/dev/null)"
+		say "  $(docker-vpn-guard status)"
+	else
+		say "  guard: not installed (docker-firewall install)"
+	fi
+	t=$(cd /sys/class/net && for i in amn0* tun0* tun2*; do [[ -e $i ]] && printf '%s ' "$i"; done)
+	say "  VPN interfaces: ${t:-none}"
+	if ks=$(sudo -n nft list ruleset 2>/dev/null); then
+		if awk '/chain amnvpn[.a-zA-Z0-9]*blockAll/ { i = 1; next } i && /}/ { i = 0 } i && NF { n++ } END { exit !n }' <<<"$ks"; then
+			say "  AmneziaVPN kill switch: on"
+		else
+			say "  AmneziaVPN kill switch: off (on: containers stay blocked for as long as the connection is lost)"
+		fi
+	else
+		say "  AmneziaVPN kill switch: run with sudo to see it"
+	fi
+	say "== Docker"
+	say "  DNS: $(jq -c '.dns // "not set: containers keep the host DNS of the moment they start"' /etc/docker/daemon.json 2>/dev/null || echo "no /etc/docker/daemon.json")"
+	say "  cgroup-parent: $(jq -r '.["cgroup-parent"] // "not set: --net host containers are not covered"' /etc/docker/daemon.json 2>/dev/null || echo 'not set: --net host containers are not covered')"
+	local n
+	n=$(for c in $(docker ps -q 2>/dev/null); do docker inspect -f '{{.HostConfig.CgroupParent}}' "$c"; done | grep -vc '^docker.slice$')
+	((n > 0)) && say "  $n running container(s) started before that: start them again"
+}
+
+dtest() {
+	command -v docker >/dev/null || die "no docker"
+	say "this computer: $(curl -s -m 6 https://ifconfig.me/ip || echo 'no internet')"
+	docker run --rm --pull missing busybox sh -c '
+		nslookup example.com >/dev/null 2>&1 && echo "container DNS: works" || echo "container DNS: fails"
+		ip=$(wget -q -T 6 -O- http://ifconfig.me/ip 2>/dev/null) && echo "container: $ip" || echo "container: no internet"' ||
+		die "docker run failed (no busybox image and no internet?)"
+	say "--net host container: DNS servers $(docker run --rm --net host busybox sh -c "sed -n 's/^nameserver //p' /etc/resolv.conf" | tr '\n' ' ')"
+	say "(VPN on: both show the VPN's address; VPN lost: the container has no internet)"
+}
+
+case ${1:-} in
+install)
+	as_root "$@"
+	[[ -f $SYS/docker-vpn-guard ]] || die "can't find $SYS (the dotfiles repo)"
+	install_nft
+	say "== Firewall"; firewall
+	say "== VPN guard"; guard
+	say "== Docker"; docker_daemon
+	say; say "done. Check: docker-firewall status / docker-firewall test"
+	;;
+uninstall)
+	as_root "$@"
+	systemctl disable --now docker-vpn-guard.service 2>/dev/null
+	rm -f /etc/systemd/system/docker-vpn-guard.service /usr/local/bin/docker-vpn-guard
+	systemctl daemon-reload
+	say "guard removed (/etc/nftables.conf, /etc/docker-vpn-guard.conf and Docker DNS stay)"
+	;;
+status) status ;;
+test) dtest ;;
+-h | --help | help | "") usage ;;
+*) usage 2 ;;
+esac

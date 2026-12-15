@@ -468,6 +468,16 @@ linux_docker() {
 		run sudo usermod -aG docker "$ME" || warn "usermod -aG docker failed"
 	fi
 	((DESKTOP)) && run "$REPO/linux/scripts/.local/bin/docker-launchers" >/dev/null
+	# nftables that keeps Docker's rules, containers that follow AmneziaVPN (docker-firewall)
+	if [[ ! -e /etc/systemd/system/docker-vpn-guard.service ]]; then
+		local ok=y
+		if ((!YES)) && [[ -t 0 ]]; then
+			read -r -p "    nftables for Docker + no internet for containers while the VPN is lost (docker-firewall)? [Y/n] " ok
+		fi
+		if [[ ${ok:-y} == [yY]* ]]; then
+			run "$REPO/linux/scripts/.local/bin/docker-firewall" install || warn "docker-firewall install failed"
+		fi
+	fi
 
 	# weekly image updates
 	local units=$HOME/.config/systemd/user

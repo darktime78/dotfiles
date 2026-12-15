@@ -1,0 +1,16 @@
+[Unit]
+Description=Docker containers follow AmneziaVPN (no internet for them while the VPN is down)
+Documentation=file:///usr/local/bin/docker-vpn-guard
+# its own nftables table; before Docker, so containers that start at boot are covered
+After=nftables.service
+Before=docker.service
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/docker-vpn-guard run
+ExecStopPost=/usr/local/bin/docker-vpn-guard clear
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target

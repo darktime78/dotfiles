@@ -138,6 +138,27 @@ docker-images-update nvim-cpp                       # Neovim C++ IDE + LocalAI (
 
 The `docker-update.timer` rebuilds the images you have once a week, on AC power only.
 
+### Firewall and VPN for containers
+
+```sh
+docker-firewall install   # install.sh asks; sudo
+docker-firewall status    # firewall, the containers' mode and why, Docker DNS
+docker-firewall test      # a container: DNS, internet, its public IP vs yours
+```
+
+- `/etc/nftables.conf` without `flush ruleset`: reloading the firewall no longer wipes
+  Docker's rules; containers may reach the host. Your rules: `/etc/nftables.d/*.nft`.
+- `docker-vpn-guard.service` follows AmneziaVPN (`amn0`, `tun0`, `tun2`): connected, the
+  containers go through the VPN; connection lost while it should be on, they get no
+  internet and no DNS (no leak; the LAN and other containers still work); no VPN, the
+  normal network. That covers `--net host` containers too (Chromium, Firefox, Steam ...):
+  every container runs in the cgroup `docker.slice`. Turn on AmneziaVPN's **kill switch**:
+  then containers stay blocked for as long as the connection is lost (without it: 90 s
+  while the app runs). The host itself is up to AmneziaVPN.
+- `daemon.json`: DNS `1.1.1.1 8.8.8.8` (names resolve with and without the VPN; before, a
+  container kept the VPN's DNS server after the VPN went off) and `cgroup-parent`
+  `docker.slice`. Containers started before the install: start them again.
+
 ### Old Windows games (Wine)
 
 ```sh
