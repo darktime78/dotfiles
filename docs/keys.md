@@ -45,6 +45,7 @@ config).
 | Key | Does | macOS |
 |---|---|---|
 | `$mod+Shift+e` | power menu: lock, suspend, log out, reboot, power off | – |
+| `$mod+Escape` | screen black after waking up: turn it on (works while locked) | – |
 | `Ctrl+Alt+Shift+l` | lock | screen off (asks the password) |
 | `Ctrl+Alt+Shift+s` | suspend | sleep |
 | `$mod+Shift+r` | reload the config (i3: restart in place) | |

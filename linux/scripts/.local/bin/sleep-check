@@ -5,6 +5,11 @@
 #   sleep-check              report: which GPU drives the screen, sleep mode, NVIDIA sleep
 #                            setup, and the errors of the last wake-up in the previous boot
 #                            (run it after a bad wake-up: power button, boot again, run it)
+#   sleep-check now          the same for this boot: run it from tty2 (Ctrl+Alt+F2) while
+#                            sway's screen is black
+#   sleep-check wake         black screen, but tty2 works: sway's screen on again (power on,
+#                            then switched off and on). Also $mod+Escape, even while locked.
+#                            From tty2: sleep-check wake, then Ctrl+Alt+F1
 #   sleep-check fix nvidia   NVIDIA: keep video memory over sleep (its suspend / resume
 #                            services and driver options)
 #   sleep-check fix psr      Intel: turn off panel self refresh, a common cause of a black
@@ -44,13 +49,50 @@ nvidia_param() { sed -n "s/^$1: *//p" /proc/driver/nvidia/params 2>/dev/null; }
 
 # the previous boot's log from the last wake-up on (journalctl needs the wheel /
 # systemd-journal group, or sudo)
+BOOT=-1 # sleep-check now: 0
 last_wake() { # [extra journalctl args]
 	local j
-	j=$(journalctl -b -1 -o short-precise --no-pager "$@" 2>/dev/null)
-	[[ -n $j ]] || j=$(sudo -n journalctl -b -1 -o short-precise --no-pager "$@" 2>/dev/null)
+	j=$(journalctl -b "$BOOT" -o short-precise --no-pager "$@" 2>/dev/null)
+	[[ -n $j ]] || j=$(sudo -n journalctl -b "$BOOT" -o short-precise --no-pager "$@" 2>/dev/null)
 	[[ -n $j ]] || return 1
 	awk '/PM: suspend exit|PM: resume|Waking up from system sleep|ACPI: PM: Waking up/ { n = NR; buf = "" }
 		{ buf = buf $0 "\n" } END { if (n) printf "%s", buf }' <<<"$j"
+}
+
+# sway's IPC socket, also from another tty
+sway_sock() {
+	local s=${SWAYSOCK:-}
+	[[ -S $s ]] || s=$(ls -t /run/user/"$(id -u)"/sway-ipc.*.sock 2>/dev/null | head -1)
+	[[ -S $s ]] && echo "$s"
+}
+# sway outputs: name<TAB>active<TAB>power
+sway_outputs() {
+	local s
+	s=$(sway_sock) || return 1
+	swaymsg -s "$s" -t get_outputs -r 2>/dev/null |
+		jq -r '.[] | "\(.name)\t\(.active)\t\(if .power == null then .dpms else .power end)"' 2>/dev/null
+}
+
+# black on sway's tty, fine on tty2: power the outputs on, then a full off / on (new mode set)
+wake() {
+	local s o
+	if [[ -z ${WAYLAND_DISPLAY:-} && -n ${DISPLAY:-} ]] && ! s=$(sway_sock); then
+		xset dpms force on 2>/dev/null
+		return
+	fi
+	s=$(sway_sock) || die "sway isn't running"
+	swaymsg -s "$s" 'output * power on' >/dev/null
+	sleep 1
+	while IFS=$'\t' read -r o _; do
+		[[ -n $o ]] || continue
+		swaymsg -s "$s" "output $o disable" >/dev/null
+		sleep 0.5
+		swaymsg -s "$s" "output $o enable" >/dev/null
+	done < <(sway_outputs | awk -F'\t' '$2 == "true"')
+	swaymsg -s "$s" 'output * power on' >/dev/null
+	echo "sway's screen is on again"
+	[[ -t 1 && $(fgconsole 2>/dev/null) != "" ]] && echo "back to sway: Ctrl+Alt+F1"
+	return 0
 }
 
 # ---------------------------------------------------------------- report
@@ -64,6 +106,14 @@ report() {
 	say "  built-in screen: ${screen:-not found} GPU"
 	if pgrep -x sway >/dev/null; then
 		say "  sway: $(tr '\0' ' ' </proc/"$(pgrep -nx sway)"/cmdline)   WLR_DRM_DEVICES=$(tr '\0' '\n' </proc/"$(pgrep -nx sway)"/environ 2>/dev/null | sed -n 's/^WLR_DRM_DEVICES=//p')"
+	fi
+
+	local outs off=""
+	if outs=$(sway_outputs) && [[ -n $outs ]]; then
+		local desc
+		desc=$(awk -F'\t' '{ printf "%s (%s%s) ", $1, ($2 == "true" ? "on" : "disabled"), ($2 == "true" && $3 == "false" ? ", POWERED OFF" : "") }' <<<"$outs")
+		say "  sway outputs: $desc"
+		off=$(awk -F'\t' '$2 == "true" && $3 == "false" { print $1 }' <<<"$outs")
 	fi
 
 	say "== Sleep"
@@ -84,11 +134,11 @@ report() {
 		done
 	fi
 
-	say "== Last wake-up in the previous boot"
+	((BOOT == 0)) && say "== Last wake-up in this boot" || say "== Last wake-up in the previous boot"
 	if ! wake=$(last_wake -k); then
 		say "  no log of the previous boot (journalctl -b -1 needs the wheel group, or run with sudo)"
 	elif [[ -z $wake ]]; then
-		say "  the previous boot didn't wake up from sleep"
+		say "  no wake-up from sleep in that boot"
 	else
 		errs=$(grep -iE 'i915|xe |\bxe\]|nvidia|NVRM|drm|eDP|PSR|flip_done|underrun|GPU hang|timed out|Call Trace|WARNING|error|fail' <<<"$wake" |
 			grep -viE 'bluetooth|wlan|wifi|iwlwifi|usb |ACPI Error: AE_NOT_FOUND|firmware: failed to load.*(bt|ibt)' | head -25)
@@ -101,13 +151,20 @@ report() {
 		grep -qiE 'i915|xe |\bxe\]|PSR|flip_done|underrun|eDP|\[drm\]' <<<"$errs" && drm_err=1
 	fi
 	local log=${XDG_STATE_HOME:-$HOME/.local/state}/sway/sway.log.old
+	((BOOT == 0)) && log=${log%.old}
 	if [[ -f $log ]]; then
-		say "== sway, the run before this one ($log)"
+		say "== sway log ($log)"
 		grep -iE 'error|fail|drm|output|gpu' "$log" | tail -n 8 | sed 's/^/  /' | cut -c1-200
 	fi
 
 	say "== What to do"
 	local any=0
+	if [[ -n $off ]]; then
+		say "  * sway's screen is powered off ($off): it wasn't turned on after waking up."
+		say "    Now: sleep-check wake (from tty2, then Ctrl+Alt+F1), or \$mod+Escape."
+		say "    For good: the sway config turns it on after every wake-up (after-resume)."
+		any=1
+	fi
 	if nvidia_loaded && [[ $(nvidia_param PreserveVideoMemoryAllocations) != 1 || $(systemctl is-enabled nvidia-suspend.service 2>/dev/null) != enabled ]]; then
 		say "  * NVIDIA sleep isn't set up: sleep-check fix nvidia"; any=1
 	elif ((nv_err)); then
@@ -212,6 +269,8 @@ fix_deep() {
 
 case ${1:-} in
 "") report ;;
+now) BOOT=0 report ;;
+wake) wake ;;
 fix)
 	[[ ${2:-} =~ ^(nvidia|psr|deep)$ ]] || usage 2
 	as_root "$@"

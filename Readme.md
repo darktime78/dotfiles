@@ -112,13 +112,20 @@ in both.
 ## Black screen after waking up
 
 ```sh
+sleep-check now          # black screen but tty2 (Ctrl+Alt+F2) works: run it there
+sleep-check wake         # ... and this turns sway's screen on again (then Ctrl+Alt+F1)
 sleep-check              # after a bad wake-up (power button, boot again): what went wrong
 sleep-check fix psr      # Intel: panel self refresh off (black but lit screen)
 sleep-check fix nvidia   # NVIDIA: keep video memory over sleep (install.sh does this)
 sleep-check fix deep     # S3 sleep instead of s2idle, if the laptop has it
 ```
 
-It shows the GPUs (which one drives the screen), the sleep mode and the display errors
+A picture on tty2 means the kernel's display driver and the panel are fine: sway didn't turn
+its screen back on. Sway now does that after every wake-up (`after-resume`), and
+`$mod+Escape` does it by hand, even while locked.
+
+`sleep-check` shows the GPUs (which one drives the screen), sway's outputs (powered off?),
+the sleep mode and the display errors
 of the last wake-up from the previous boot's log, and says which fix fits. Fixes change the
 kernel options (systemd-boot, GRUB or `/etc/kernel/cmdline`) and need a reboot;
 `sleep-check undo psr|deep` takes them back. Sway's own log: `~/.local/state/sway/sway.log`

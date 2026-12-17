@@ -226,6 +226,8 @@ for_window [window_role="(pop-up|dialog)"] floating enable
 ##
 
 exec --no-startup-id $bin/wm-idle start
+# screen black after waking up: $mod+Escape turns it on (sway: also while locked)
+bindsym $mod+Escape exec --no-startup-id $bin/sleep-check wake
 
 
 ##

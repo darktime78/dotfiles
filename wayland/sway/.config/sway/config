@@ -256,7 +256,12 @@ exec swayidle -w \
     timeout 300 '~/.local/bin/wm-lock' \
     timeout 330 'swaymsg "output * power off"' resume 'swaymsg "output * power on"' \
     timeout 900 '~/.local/bin/suspend-on-battery' \
-    before-sleep '~/.local/bin/wm-lock'
+    before-sleep '~/.local/bin/wm-lock' \
+    after-resume 'swaymsg "output * power on"'
+# after-resume: the screen is on after waking up even if it was powered off before sleep
+# (else it stays black on sway's tty while tty2 works). Still black: $mod+Escape (works
+# while locked), or from tty2: sleep-check wake
+bindsym --to-code --locked $mod+Escape exec $bin/sleep-check wake
 
 
 ##
