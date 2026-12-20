@@ -255,8 +255,11 @@ nvimide () {
 # Steam runs its web helper and every game in bubblewrap, which needs user namespaces;
 # Docker's default seccomp profile (and AppArmor where it is on) forbids them: "Steam now
 # requires user namespaces to be enabled". systempaths: bubblewrap mounts its own /proc.
+# Its output goes to the journal (kept after the container is gone): journalctl -t steam;
+# Steam's own logs: ~/.config/isolated_env/steam/.local/share/Steam/logs
 steam () {
 	docker run --rm -d \
+		--log-driver journald --log-opt tag=steam \
 		--security-opt seccomp=unconfined \
 		--security-opt apparmor=unconfined \
 		--security-opt systempaths=unconfined \
