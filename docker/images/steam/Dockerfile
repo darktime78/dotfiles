@@ -14,12 +14,16 @@ RUN echo -e '\n[multilib]\nInclude = /etc/pacman.d/mirrorlist' >> /etc/pacman.co
 	pacman --cachedir /tmp -Sy --noconfirm --needed \
 		mesa lib32-mesa vulkan-icd-loader lib32-vulkan-icd-loader \
 		vulkan-intel lib32-vulkan-intel vulkan-radeon lib32-vulkan-radeon && \
-	pacman --cachedir /tmp -S --noconfirm steam xorg-xwayland xdg-user-dirs lsof && \
+	pacman --cachedir /tmp -S --noconfirm steam dbus xorg-xwayland xdg-user-dirs lsof && \
 	pacman --cachedir /tmp -Scc --noconfirm && \
 	rm -rf /tmp/*
 
 WORKDIR /home/user
 USER user
 
-ENTRYPOINT [ "steam" ]
+# The Steam client (SteamRT3, since late 2026) starts a launcher service in Valve's runtime
+# container that needs a D-Bus session bus; without one: "Can't find session bus ...
+# Couldn't start subprocess launcher" and Steam exits. dbus-run-session gives it a private
+# bus inside the container (not the desktop's).
+ENTRYPOINT [ "dbus-run-session", "--", "steam" ]
 CMD [ "-no-cef-sandbox" ]
