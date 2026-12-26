@@ -5,20 +5,24 @@ local M = {}
 local uv = vim.uv or vim.loop
 
 -- ---------------------------------------------------------------- ports
-local function conf_port(key, default)
+local function conf_value(key, pattern, default)
   local f = io.open(vim.fn.expand("~/.config/localai/localai.conf"), "r")
   if not f then
     return default
   end
-  local port = default
+  local val = default
   for line in f:lines() do
-    local v = line:match("^%s*" .. key .. "%s*=%s*[\"']?(%d+)")
+    local v = line:match("^%s*" .. key .. "%s*=%s*[\"']?(" .. pattern .. ")")
     if v then
-      port = tonumber(v)
+      val = v
     end
   end
   f:close()
-  return port
+  return val
+end
+
+local function conf_port(key, default)
+  return tonumber(conf_value(key, "%d+", default))
 end
 
 -- LOCALAI_FIM_URL / LOCALAI_URL (set by the container) win over localai.conf
@@ -38,9 +42,26 @@ M.router_host, M.router_port = endpoint("LOCALAI_URL", "ROUTER_PORT", 8080)
 M.fim_url = ("http://%s:%d"):format(M.fim_host, M.fim_port)
 M.router_url = ("http://%s:%d"):format(M.router_host, M.router_port)
 
+-- Mac Studio (`localai studio`, mac-studio-ai-server): chat and agents go to localai-studio,
+-- which uses the Mac when it answers and the router above when it doesn't. Autocomplete
+-- (fim) never goes there. In the container LOCALAI_URL still wins.
+M.studio = { enabled = false }
+if conf_value("STUDIO_ENABLED", "%d", "0") == "1" and (os.getenv("LOCALAI_URL") or "") == "" then
+  local url = conf_value("STUDIO_URL", "[^\"' ]+", "")
+  M.studio = {
+    enabled = true,
+    port = conf_port("STUDIO_PORT", 8090),
+    url = url,
+    host = url:match("^https?://([^:/]+)"),
+    mac_port = tonumber(url:match("^https?://[^:/]+:(%d+)") or 4000),
+  }
+end
+-- where chat requests go: localai-studio when the Mac Studio is on, else the router
+M.chat_url = M.studio.enabled and ("http://127.0.0.1:%d"):format(M.studio.port) or M.router_url
+
 -- ---------------------------------------------------------------- up / down
 -- A TCP connect instead of curl: no process is started every few seconds.
-M.state = { fim = false, router = false }
+M.state = { fim = false, router = false, mac = false }
 
 local function probe(host, port, cb)
   local tcp, timer = uv.new_tcp(), uv.new_timer()
@@ -85,7 +106,12 @@ end
 function M.refresh(cb)
   local fim, chat = targets()
   M.labels = { fim = fim.label, router = chat.label }
-  local pending = 2
+  -- a TCP connect needs an address: with a host name in STUDIO_URL, localai-studio is probed
+  local mac = M.studio.enabled and M.studio.host
+  if mac and not mac:match("^%d+%.%d+%.%d+%.%d+$") then
+    mac = "127.0.0.1"
+  end
+  local pending = mac and 3 or 2
   local function settle(key, up)
     M.state[key] = up
     pending = pending - 1
@@ -108,6 +134,11 @@ function M.refresh(cb)
   end
   one("fim", fim)
   one("router", chat)
+  if mac then
+    probe(mac, mac == "127.0.0.1" and M.studio.port or M.studio.mac_port, function(up)
+      settle("mac", up)
+    end)
+  end
 end
 
 function M.start_polling(ms)
@@ -122,8 +153,13 @@ end
 
 -- statusline: 󰚩 fim● qwen●  (or the picked models' names) green = both up, yellow = one,
 -- grey = none
+-- with the Mac Studio on: 󰚩 fim● qwen● mac●  (mac○: agents use the laptop's models)
 function M.statusline()
-  return ("󰚩 %s%s %s%s"):format(M.labels.fim, M.state.fim and "●" or "○", M.labels.router, M.state.router and "●" or "○")
+  local s = ("󰚩 %s%s %s%s"):format(M.labels.fim, M.state.fim and "●" or "○", M.labels.router, M.state.router and "●" or "○")
+  if M.studio.enabled then
+    s = s .. (" mac%s"):format(M.state.mac and "●" or "○")
+  end
+  return s
 end
 
 function M.statusline_color()
@@ -201,15 +237,17 @@ local SUB = {
   gpu = { "fim", "intel", "agent", "all", "off" },
   logs = { "router", "fim" },
   bench = { "agent", "chat", "fim" },
-  model = { "list", "scan", "use", "search", "add", "remove", "info" },
+  model = { "list", "scan", "use", "search", "add", "remove", "sampling", "info" },
+  studio = { "status", "test", "on", "off", "mode", "setup" },
 }
 local QUICK = { start = true, stop = true, restart = true, load = true, unload = true, chat = true }
+local STUDIO_QUICK = { on = true, off = true, mode = true }
 
 function M.command(args)
   if #args == 0 then
     args = { "status" }
   end
-  if QUICK[args[1]] or (args[1] == "gpu" and args[2]) then
+  if QUICK[args[1]] or (args[1] == "gpu" and args[2]) or (args[1] == "studio" and STUDIO_QUICK[args[2] or ""]) then
     M.run(args)
   else
     M.term(args)

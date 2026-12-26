@@ -14,7 +14,7 @@ local function picked()
   local ok, a = pcall(require, "util.aimodels")
   if not ok then
     local l = require("util.localai")
-    return { url = l.router_url, path = "/v1", model = "qwen-chat", key = nil }
+    return { url = l.chat_url, path = "/v1", model = "qwen-chat", key = nil }
   end
   local c = a.current().chat
   local url = c.p.base:match("^(https?://[^/]+)") or c.p.base
