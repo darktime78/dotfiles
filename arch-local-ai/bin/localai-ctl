@@ -35,6 +35,7 @@ cmd="${a[0]:-status}" arg="${a[1]:-}" n="${#a[@]}"
 allowed() {
   case "$cmd" in
     status | models | devices | doctor | help | stop | restart | chat) [ "$n" -le 1 ] ;;
+    studio) [ "$n" -le 2 ] && [[ "${arg:-status}" =~ ^(status|test)$ ]] ;; # no setup: the key stays on the host
     start) [ "$n" -le 2 ] && [[ "${arg:-dev}" =~ ^(dev|battery)$ ]] ;;
     load | unload) [ "$n" -eq 2 ] && [[ "$arg" =~ ^qwen-(agent|chat|code)$ ]] ;;
     gpu) [ "$n" -le 2 ] && [[ "$arg" =~ ^(fim|intel|agent|all|off)?$ ]] ;;
@@ -72,6 +73,7 @@ if ! allowed; then
   printf 'localai: "%s" is not allowed from a container. Allowed: status models devices doctor\n' "$line"
   printf '  start [dev|battery]  stop  restart  load|unload qwen-agent|qwen-chat|qwen-code\n'
   printf '  gpu [fim|intel|agent|all|off]  logs [fim|router]  bench [agent|chat|fim]  chat\n'
+  printf '  studio [status|test]\n'
   printf '  model [list]  model scan [--tsv] [--all]  model info|use ROLE|add ID MODEL  model remove ID  model sampling [ROLE|ID PROFILE]\n'
   printf '  (model search and the pick-from-a-list form need a terminal: run them on the host)\n'
   exit 0

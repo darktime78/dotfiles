@@ -30,6 +30,7 @@ git clone https://github.com/darktime78/arch-local-ai && cd arch-local-ai
                             # add --docker for the offline Claude Code container
 reboot                      # only if the NVIDIA driver was switched
 localai status
+localai studio setup http://MAC-IP:4000   # optional: agents on the Mac Studio at home (see below)
 ```
 
 install.sh copies the scripts and settings into your home folder, it doesn't link them: after a
@@ -367,6 +368,83 @@ The servers stay on the host. The `nvim-cpp` container (`nvimcpp`) uses them lik
 Setup on the host: `./install.sh` (re-running is safe) installs and enables `localai-ctl.service`.
 Check: `localai status` shows a `localai-ctl` row with the socket path.
 
+## Mac Studio over the home network (`localai studio`)
+
+With a Mac Studio running [mac-studio-ai-server](https://github.com/darktime78/mac-studio-ai-server)
+at home, the agents and `claude-local` use its far bigger models (Laguna S 2.1 for code, Qwen4 for
+the rest), and this laptop's own models whenever the Mac isn't reachable: on the train, with the
+Mac asleep, or its engine stopped (`mode off`). **Autocomplete always stays on the MX350**: a suggestion has
+to come back in under a second, and the round trip over Wi-Fi would cost more than it saves.
+
+```
+ OpenCode, nvim-cpp container ──┐
+ claude-local (Unix socket) ────┴→ localai-studio :8090 ─┬→ Mac Studio :4000   when it answers
+                                                         └→ localai-router :8080  otherwise
+ llama.vim (autocomplete) ──────→ localai-fim :8012 on the MX350, never through the Mac
+```
+
+### Setup
+
+On the Mac Studio, make a key for this laptop (the Mac's firewall already lets the laptops from
+`LAPTOP_IPS` reach port 4000):
+
+```sh
+./install.sh key laptop-arch            # prints sk-…
+```
+
+On the laptop:
+
+```sh
+localai studio setup http://192.168.1.20:4000      # asks for the key (or give it as the 2nd word)
+localai studio                                     # who answers OpenCode and claude-local now
+localai studio test                                # one request: "answered by: studio" or "local"
+```
+
+`setup` saves the key in `~/.config/localai/studio.key` (mode 600), checks that the Mac answers
+and accepts it, starts `localai-studio.service`, points OpenCode's `local` provider at it and moves
+the `claude-local` socket over. Nothing else changes: the agents, slash commands, permissions and
+Neovim keys stay as they are.
+
+### How it decides
+
+- Every 15 seconds at most (`STUDIO_CHECK_SECONDS`) it asks the Mac's `/health/liveliness`. A
+  request that can't reach the Mac, or that its router turns down with a 5xx before answering
+  (its engine stopped, `mode off` on the Mac), goes to the local router straight away: a lost
+  Wi-Fi costs one slow answer, not an error.
+- On the way to the Mac the model names are translated (`STUDIO_MAP`): `qwen-agent` → `coder`,
+  `qwen-chat` → `assistant`, `qwen-code` → `coder`. OpenCode keeps its model list, so nothing
+  in its config depends on where the answer comes from.
+- Whatever key a client sent is replaced by the laptop's device key.
+- The other way round, a client that asked for a Mac Studio name (Neovim's `<leader>am` lists
+  them: `coder`, `assistant`, `gemma` …) gets the local stand-in while the Mac is away:
+  `coder` → `qwen-agent`, `assistant`, `home`, `gemma` → `qwen-chat` (`STUDIO_FALLBACK_MAP`).
+  Names with no stand-in (`uncensored`, your fine-tuned `ft-…`) fail instead of quietly
+  getting another model.
+- `localai studio mode studio` uses only the Mac (requests fail when it's away: good for checking
+  that you really get the big model), `mode local` only the laptop, `mode auto` both (default).
+- `localai studio off` goes back to this laptop only (OpenCode straight to the router again;
+  `localai-studio` keeps running as a plain pass-through, so a config written while it was on
+  still works); `localai studio on` returns.
+
+### claude-local through the Mac
+
+The container still has `--network none`. Its only channel is the same Unix socket; with the Mac
+Studio on, the socket leads to `localai-studio` instead of the router, and from there only to the
+Mac's router or back to the local one. The first answer of a session comes in seconds instead of
+5–10 minutes. `claude-local check` proves the container has no network either way.
+
+### Context sizes
+
+OpenCode's limits in `opencode.jsonc` stay at the local models' (32K agent, 16K chat), so the same
+session keeps working when it falls back. If you work at home only, raise `limit.context` for
+`qwen-agent` to 131072: Laguna on the Mac takes it, the local 4B would not.
+
+### From the `nvim-cpp` container
+
+It mounts the same `opencode.jsonc`, so OpenCode in the container follows. `localai studio` and
+`localai studio test` work there through `localai-ctl`; `setup`, `on`, `off` and `mode` only on
+the host, so the key never enters the container.
+
 ## Finding duplicate files (`dupes-report`, `/dupes`)
 
 `fclones` does the search; the model only reads a short summary and plans the cleanup.
@@ -506,6 +584,7 @@ bin/localai-ctl               control socket: allowlisted localai commands for t
 bin/claude-local              offline Claude Code: run|--yolo|-p|check|shell|build|reset
 bin/cpp-report                build|test|coverage|diff reports for OpenCode commands
 bin/dupes-report              duplicate files summary (fclones) for /dupes
+bin/localai-studio            Mac Studio first, local router when it is away (OpenCode, claude-local)
 bin/localai-models            GGUF scanner (disk, Ollama, LM Studio, HF cache) + Hugging Face search
 config/localai.conf           your settings  -> ~/.config/localai/
 config/models.ini.in          model presets  -> ~/.config/localai/
