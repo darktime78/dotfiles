@@ -473,6 +473,11 @@ arch-local-ai sets up llama.cpp, the models and OpenCode on Arch Linux. With it 
   started first if it is down. Tab in OpenCode switches to the `chat` agent (Qwen3.5-9B).
 - **Controls:** `<leader>a…` or `:LocalAI start|stop|status|logs|bench|chat`. The status line
   shows `󰚩 fim● qwen●` (green: both up, yellow: one, grey: none).
+- **Mac Studio** (`localai studio`, [mac-studio-ai-server](https://github.com/darktime78/mac-studio-ai-server)):
+  `<leader>ae`, OpenCode and the chat go through `localai-studio`, so they use the Mac's
+  Laguna / Qwen4 at home and the laptop's Qwen when the Mac is away; autocomplete stays local.
+  The status line adds `mac●` (the Mac answers) or `mac○`. `<leader>aM` shows who answers
+  now; `:LocalAI studio on|off|test|mode auto|studio|local`.
 
 ### Other models: search, pick, add your own (`<leader>am`, `:AIModels`)
 
@@ -482,6 +487,7 @@ arch-local-ai sets up llama.cpp, the models and OpenCode on Arch Linux. With it 
 | Found | How |
 |---|---|
 | Local Qwen router + autocomplete server (arch-local-ai) | always (when running) |
+| Mac Studio AI server | through `localai studio` (the local Qwen entry turns into "Mac Studio, local Qwen when away"); straight to it when `LLM_BASE_URL` / `LLM_API_KEY` are set (its `setup-client.sh` on a laptop without arch-local-ai); on the Mac Studio itself after `./install.sh key nvim` there |
 | Ollama `:11434`, LM Studio `:1234`, vLLM / other OpenAI-compatible `:8000` | when running |
 | OpenAI, Anthropic, OpenRouter, Groq, Mistral, DeepSeek, Gemini | when the key is set: `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `OPENROUTER_API_KEY`, `GROQ_API_KEY`, `MISTRAL_API_KEY`, `DEEPSEEK_API_KEY`, `GEMINI_API_KEY` (e.g. in `~/.zshrc.local`) |
 | Your own endpoints | `+ Add an endpoint`: name, base URL (`…/v1`), key as an env variable name or the key itself (kept in `~/.local/share/nvim/ai/keys/`, mode 600); `Ctrl-X` in the list removes one |

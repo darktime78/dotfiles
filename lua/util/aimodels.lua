@@ -9,6 +9,8 @@
 -- Found automatically (asked for their model list, local ones only when running):
 --   local  Qwen router + autocomplete (arch-local-ai), Ollama :11434, LM Studio :1234,
 --          vLLM / other OpenAI-compatible :8000
+--   Mac    the Mac Studio AI server: through `localai studio` (the "localai" entry), or
+--          straight to it (LLM_BASE_URL on a laptop, ~/.aiserver on the Mac itself)
 --   cloud  OpenAI, Anthropic, OpenRouter, Groq, Mistral, DeepSeek, Gemini: when the key is in
 --          the environment (OPENAI_API_KEY, ANTHROPIC_API_KEY, …)
 --   yours  any OpenAI-compatible endpoint added in the list ("+ Add an endpoint")
@@ -67,8 +69,8 @@ local function builtin()
   local anthropic_headers = function(key)
     return { "x-api-key: " .. key, "anthropic-version: 2023-06-01" }
   end
-  return {
-    { id = "localai", name = "Local Qwen (router)", base = l.router_url .. "/v1", where = "local" },
+  local list = {
+    { id = "localai", name = l.studio.enabled and "Mac Studio, local Qwen when away (localai studio)" or "Local Qwen (router)", base = l.chat_url .. "/v1", where = "local" },
     { id = "localai-fim", name = "Local Qwen (autocomplete)", base = l.fim_url .. "/v1", where = "local", fim = true },
     { id = "ollama", name = "Ollama", base = "http://127.0.0.1:11434/v1", where = "local" },
     { id = "lmstudio", name = "LM Studio", base = "http://127.0.0.1:1234/v1", where = "local" },
@@ -81,6 +83,22 @@ local function builtin()
     { id = "deepseek", name = "DeepSeek", base = "https://api.deepseek.com/v1", key_env = "DEEPSEEK_API_KEY", where = "cloud", opencode_id = "deepseek" },
     { id = "gemini", name = "Google Gemini", base = "https://generativelanguage.googleapis.com/v1beta/openai", key_env = "GEMINI_API_KEY", where = "cloud", opencode_id = "google" },
   }
+  -- Mac Studio AI server (github.com/darktime78/mac-studio-ai-server), straight to its router:
+  --   a laptop set up by its setup-client (LLM_BASE_URL / LLM_API_KEY; with arch-local-ai the
+  --   "localai" entry above already goes there through `localai studio`)
+  --   the Mac Studio itself, after `./install.sh key nvim` there (key in ~/.aiserver/secrets)
+  local llm = os.getenv("LLM_BASE_URL") or ""
+  local mac_key = vim.fn.expand("~/.aiserver/secrets/devices/nvim")
+  local mac
+  if llm ~= "" and not l.studio.enabled then
+    mac = { id = "aiserver", name = "Mac Studio AI server", base = (llm:gsub("/+$", "")), key_env = "LLM_API_KEY", where = "remote" }
+  elseif vim.uv.fs_stat(mac_key) then
+    mac = { id = "aiserver", name = "This Mac's AI server", base = "http://127.0.0.1:4000/v1", key_file = mac_key, where = "local" }
+  end
+  if mac then
+    table.insert(list, 3, mac)
+  end
+  return list
 end
 
 ---All endpoints: built-in + the ones you added
@@ -632,6 +650,8 @@ end
 function M.setup()
   M.apply_llama()
   if M.current().chat.picked and vim.uv.fs_stat(M.opencode_file) then
+    -- written again: the endpoints may have moved since (`localai studio on/off`)
+    pcall(M.write_opencode)
     vim.env.OPENCODE_CONFIG = M.opencode_file
   end
   vim.api.nvim_create_user_command("AIModels", function(o)

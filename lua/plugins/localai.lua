@@ -33,7 +33,7 @@ return {
     init = function()
       vim.g.llama_config = {
         endpoint_fim = L.fim_url .. "/infill", -- localai-fim (Qwen2.5-Coder, MX350)
-        endpoint_inst = L.router_url .. "/v1/chat/completions", -- localai-router
+        endpoint_inst = L.chat_url .. "/v1/chat/completions", -- localai-router, or localai-studio (Mac Studio)
         model_inst = "qwen-agent",
         auto_fim = vim.g.localai_fim ~= false, -- options.lua: false = only on Ctrl-F
         show_info = 0,
@@ -94,6 +94,7 @@ return {
       { "<leader>aL", term("logs", "fim"), desc = "Autocomplete log" },
       { "<leader>ab", term("bench"), desc = "Benchmark CPU / iGPU / MX350" },
       { "<leader>aw", run("chat"), desc = "Browser chat (web UI)" },
+      { "<leader>aM", term("studio"), desc = "Mac Studio: who answers the agents now" },
     },
   },
 
