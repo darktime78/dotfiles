@@ -5,6 +5,7 @@ Used by `localai model …`; prints tab-separated lines for the shell script.
 
   localai-models scan [--all] [DIR ...]     models on disk: TSV, one per line (see FIELDS)
   localai-models info FILE                  metadata of one GGUF file, human readable
+  localai-models family FILE                "architecture<TAB>name" only (fast: stops early)
   localai-models ollama NAME[:TAG]          path of an Ollama model's GGUF blob
   localai-models hf-search TEXT [--fim]     GGUF repositories on Hugging Face (TSV)
   localai-models hf-files REPO              GGUF files of a repository with sizes (TSV)
@@ -78,7 +79,8 @@ class GGUF:
             return items if keep else n
         raise ValueError("unknown GGUF value type %d" % t)
 
-    def metadata(self):
+    def metadata(self, stop_when=None):
+        """all key/values; stop_when: a set of keys after which reading may stop"""
         meta = {}
         for _ in range(self.n_kv):
             key = self.string()
@@ -91,6 +93,8 @@ class GGUF:
                 meta["vocab_size"] = len(v)
             else:
                 meta[key] = v
+            if stop_when and stop_when <= meta.keys():
+                break
         self.f.close()
         return meta
 
@@ -310,6 +314,12 @@ def cmd_info(args):
     print("thinking:      %s" % yes(d["think"]))
 
 
+def cmd_family(args):
+    path = resolve(args[0])
+    m = GGUF(path).metadata(stop_when={"general.architecture", "general.name"})
+    print("%s\t%s" % (m.get("general.architecture", ""), m.get("general.name", "")))
+
+
 def resolve(name):
     if name.startswith("ollama:"):
         return cmd_ollama([name[7:]], quiet=True)
@@ -374,7 +384,7 @@ def main():
         return
     cmd, args = sys.argv[1], sys.argv[2:]
     try:
-        {"scan": cmd_scan, "info": cmd_info, "ollama": cmd_ollama, "hf-search": cmd_hf_search, "hf-files": cmd_hf_files}[cmd](args)
+        {"scan": cmd_scan, "info": cmd_info, "family": cmd_family, "ollama": cmd_ollama, "hf-search": cmd_hf_search, "hf-files": cmd_hf_files}[cmd](args)
     except KeyError:
         sys.exit("unknown command " + cmd)
     except (OSError, ValueError) as e:

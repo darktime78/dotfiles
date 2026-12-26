@@ -47,7 +47,7 @@ allowed() {
 
 # localai model … without the interactive parts (no terminal here) and without downloads:
 #   model [list] | model scan [--tsv] [--all] | model info M | model use ROLE M | model add ID M
-#   | model remove ID      M = /path/x.gguf | name.gguf (in MODELS_DIR) | ollama:NAME:TAG | number
+#   | model remove ID | model sampling [ROLE|ID PROFILE]      M = /path/x.gguf | name.gguf (in MODELS_DIR) | ollama:NAME:TAG | number
 model_allowed() {
   local role_re='^(fim|fim_cpu|agent|chat|code)$' id_re='^[A-Za-z0-9._-]{1,64}$'
   local model_re='^(/[A-Za-z0-9._/+@-]+\.gguf|[A-Za-z0-9._+-]+\.gguf|ollama:[A-Za-z0-9._:/-]+|[0-9]{1,4})$'
@@ -61,6 +61,9 @@ model_allowed() {
     use) [ "$n" -eq 4 ] && [[ "${a[2]}" =~ $role_re ]] && [[ "${a[3]}" =~ $model_re ]] ;;
     add) [ "$n" -eq 4 ] && [[ "${a[2]}" =~ $id_re ]] && [[ "${a[3]}" =~ $model_re ]] ;;
     remove) [ "$n" -eq 3 ] && [[ "${a[2]}" =~ $id_re ]] ;;
+    sampling) # show, or a profile name / auto / template (key=value lists only on the host)
+      [ "$n" -eq 2 ] || { [ "$n" -eq 4 ] && [[ "${a[2]}" =~ $id_re ]] && [[ "${a[3]}" =~ ^[a-z0-9_-]{1,32}$ ]]; }
+      ;;
     *) return 1 ;;
   esac
 }
@@ -69,7 +72,7 @@ if ! allowed; then
   printf 'localai: "%s" is not allowed from a container. Allowed: status models devices doctor\n' "$line"
   printf '  start [dev|battery]  stop  restart  load|unload qwen-agent|qwen-chat|qwen-code\n'
   printf '  gpu [fim|intel|agent|all|off]  logs [fim|router]  bench [agent|chat|fim]  chat\n'
-  printf '  model [list]  model scan [--tsv] [--all]  model info|use ROLE|add ID MODEL  model remove ID\n'
+  printf '  model [list]  model scan [--tsv] [--all]  model info|use ROLE|add ID MODEL  model remove ID  model sampling [ROLE|ID PROFILE]\n'
   printf '  (model search and the pick-from-a-list form need a terminal: run them on the host)\n'
   exit 0
 fi

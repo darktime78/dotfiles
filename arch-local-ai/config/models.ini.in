@@ -7,7 +7,9 @@
 #   browser chat  -> pick the model in the web UI at http://127.0.0.1:8080
 #
 # Keys are llama-server long options without the leading "--".
-# Sampling follows Qwen's recommendations for Qwen3.5:
+# Sampling below follows Qwen's recommendations for Qwen3.5. For other model families the
+# router replaces these lines with the family's settings from sampling.conf
+# (`localai model sampling` shows and changes them; "template" keeps the values below):
 #   non-thinking: temp 0.7, top-p 0.8, top-k 20, min-p 0
 #   thinking (precise coding): temp 0.6, top-p 0.95, top-k 20, min-p 0
 # presence-penalty stays 0 because a penalty for repeated tokens hurts code and tool-call JSON.

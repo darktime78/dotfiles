@@ -185,6 +185,7 @@ localai model search qwen coder     # search Hugging Face, pick a file (size + "
 localai model add gemma ~/Downloads/gemma-3-4b-it-Q4_K_M.gguf --device intel   # an extra router model
 localai model remove gemma
 localai model info 3                # what a file can do: FIM, tools, thinking, trained context
+localai model sampling              # the sampling each role and own model gets (see below)
 ```
 
 - **Where it looks:** the models folder, llama.cpp's cache (`-hf` downloads), the Hugging Face
@@ -203,9 +204,43 @@ localai model info 3                # what a file can do: FIM, tools, thinking, 
   entry by hand; the command prints it.
 - **In Neovim:** `<leader>am` → "⊞ Model files on this computer" lists the same files and
   runs `localai model use / add` for the one you pick.
-- The router presets use Qwen's sampling settings for all three roles. Other model families
-  may want their own (`temp`, `top-p` … in `models.ini.in`).
+- **Sampling follows the model.** Each family gets its maker's settings, picked from the GGUF
+  (architecture, name, file name) when the router starts. Details below.
 - Gated models on Hugging Face (Llama, Gemma): `export HF_TOKEN=hf_…` before downloading.
+
+### Sampling per model (`localai model sampling`)
+
+Models want different sampling: Qwen3.5 runs best at `temp 0.7, top-k 20`, LFM3 at `temp 0.1`,
+Gemma at `temp 1.0, top-k 64`. `~/.config/localai/sampling.conf` has one line per family, and
+the router applies the matching line to each role and to your own models:
+
+| profile | matches | settings | from |
+|---|---|---|---|
+| `qwen` | Qwen | models.ini.in's per-role values (thinking for chat, non-thinking for agent and code) | Qwen |
+| `lfm` | LFM3, LFM2 | temp 0.1, top-k 50, repeat-penalty 1.1; needs llama.cpp b11960+ | Liquid AI |
+| `minicpm` | MiniCPM5 | temp 1.0, top-p 0.95, repeat-penalty 1.15 (prefer Q8_0 files) | OpenBMB |
+| `granite` | Granite 4.2 | temp 1.0, top-p 0.95 | IBM |
+| `gemma` | Gemma 4 | temp 1.0, top-p 0.95, top-k 64 | Google |
+| `default` | anything else | temp 0.7, top-p 0.95, top-k 40, min-p 0.05 | generic |
+
+```bash
+localai model sampling                      # what each role and own model gets
+localai model use agent LFM3-1.7B-Q4_K_M.gguf   # switches to the lfm settings by itself
+localai model sampling chat granite         # force a profile
+localai model sampling code "temp=0.3 top-k=30" # your own values
+localai model sampling agent auto           # back to "by family" (the default)
+localai model sampling agent template       # models.ini.in's values, whatever the model
+localai model add mini MiniCPM5-2B-Q8_0.gguf --sampling minicpm
+```
+
+- `localai model use` resets a role to `auto`, so a new model never keeps the previous one's
+  settings (`--sampling` picks something else). It prints the settings, the maker's note,
+  and warns when your llama.cpp is older than the family needs.
+- A new family: add a line to `sampling.conf` (`name | regex | key=value … | note`). The first
+  line whose pattern matches wins. `install.sh` updates the file unless you edited it.
+- Autocomplete is not affected: llama.vim sends its own sampling with each request.
+- Thinking stays per role (`enable_thinking`: on for chat, off for agent and code), which Qwen
+  and Granite follow; other families ignore it.
 
 ## Claude Code offline in Docker (`claude-local`)
 
@@ -474,6 +509,7 @@ bin/dupes-report              duplicate files summary (fclones) for /dupes
 bin/localai-models            GGUF scanner (disk, Ollama, LM Studio, HF cache) + Hugging Face search
 config/localai.conf           your settings  -> ~/.config/localai/
 config/models.ini.in          model presets  -> ~/.config/localai/
+config/sampling.conf          sampling per model family -> ~/.config/localai/
 systemd/*.service             user services  -> ~/.config/systemd/user/
 opencode/opencode.jsonc       OpenCode v2 config -> ~/.config/opencode/
 opencode/commands/*.md        /test /build /cover /review /dupes

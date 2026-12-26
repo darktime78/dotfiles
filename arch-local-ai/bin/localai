@@ -17,7 +17,7 @@
 #   localai model                 which model each role uses (fim, agent, chat, code) + your own
 #   localai model scan [--all] [--tsv] [DIR…]   GGUF models on this computer (also Ollama,
 #                                 LM Studio, Hugging Face cache); --all searches the whole disk
-#   localai model use ROLE [MODEL] [--ctx N] [--device D] [--force]
+#   localai model use ROLE [MODEL] [--ctx N] [--device D] [--sampling S] [--force]
 #                                 pick a model for a role from a list, or give one:
 #                                 /path/x.gguf | file in MODELS_DIR | number from the last scan |
 #                                 ollama:NAME[:TAG] | hf:REPO[:QUANT]
@@ -25,6 +25,9 @@
 #   localai model add ID [MODEL] [--ctx N] [--device D]   your own model in the router
 #                                 (browser chat, OpenCode and <leader>am in Neovim see it)
 #   localai model remove ID       remove one of your own models
+#   localai model sampling [ROLE|ID [auto|template|PROFILE|"temp=… top-k=…"]]
+#                                 sampling per model: shown, or set (auto = by model family,
+#                                 profiles in ~/.config/localai/sampling.conf)
 #   localai model info MODEL      what a GGUF file can do (autocomplete, tools, context, size)
 #   localai chat                  open the browser chat UI
 #   localai uninstall [--purge|--yes|--dry-run|--packages]   remove everything install.sh set up
@@ -502,6 +505,87 @@ check_model() {
   echo "${ctx:-0}"
 }
 
+# sampling_report LABEL VALUE PATH: one line about the settings a model gets, + note / build check
+sampling_report() { # sampling_report LABEL VALUE PATH [role|own]
+  local label="$1" value="${2:-auto}" path="$3" ctx="${4:-role}" prof name set note need have
+  prof="$(sampling_profile "$value" "$path")"
+  IFS='|' read -r name set note <<<"$prof"
+  if [ "$ctx" = role ] && [[ " $set " == *" template "* ]]; then
+    info "$label sampling: ${name/template/qwen} (models.ini.in's per-role values for Qwen3.5)"
+  else
+    info "$label sampling: $name ($(sampling_lines "$set" own | sed 's/ = /=/' | tr '\n' ' ' | sed 's/ $//'))"
+  fi
+  [ -n "$note" ] && dim "  $note"
+  need="$(sampling_build "$set")"
+  if [ -n "$need" ]; then
+    have="$(llama_build)"
+    if [ -z "$have" ]; then
+      warn "  $name needs llama.cpp build $need or newer; couldn't read llama-server --version"
+    elif [ "$have" -lt "$need" ]; then
+      warn "  $name needs llama.cpp build $need or newer, you have $have: update llama-cpp (sudo pacman -Syu)"
+    fi
+  fi
+}
+
+# the sampling value of a role (AGENT_SAMPLING …) or of an own model (sampling = …)
+own_sampling() { awk -v id="[$1]" '/^\[/ { in_s = ($0 == id) } in_s && /^sampling *=/ { sub(/^sampling *= */, ""); print; exit }' "$LOCALAI_EXTRA" 2>/dev/null; }
+own_model() { awk -v id="[$1]" '/^\[/ { in_s = ($0 == id) } in_s && /^model *=/ { sub(/^model *= */, ""); print; exit }' "$LOCALAI_EXTRA" 2>/dev/null; }
+
+model_sampling() {
+  local who="${1:-}" value="${2:-}"
+  if [ -z "$who" ]; then # show everything
+    local role var sv
+    for role in agent chat code; do
+      var="${role^^}_SAMPLING" sv="${!var:-auto}"
+      var="$(role_var "$role")"
+      sampling_report "$(printf '%-6s' "$role")" "$sv" "$(model_path "${!var}")"
+    done
+    if [ -s "$LOCALAI_EXTRA" ]; then
+      local id
+      while read -r id; do
+        sampling_report "$(printf '%-6s' "$id")" "$(own_sampling "$id")" "$(model_path "$(own_model "$id")")" own
+      done < <(sed -n 's/^\[\(.*\)\]$/\1/p' "$LOCALAI_EXTRA")
+    fi
+    echo
+    dim "profiles: ${LOCALAI_SAMPLING/#$HOME/~}   set: localai model sampling ROLE|ID auto|template|PROFILE|\"temp=0.2 top-k=40\""
+    return
+  fi
+  [ -n "$value" ] || die "usage: localai model sampling ROLE|ID auto|template|PROFILE|\"temp=… top-k=…\""
+  # a profile name must exist; key=value lists may only use known keys
+  case "$value" in
+    auto | template) ;;
+    *=*)
+      local w
+      for w in $value; do
+        [[ "$w" =~ ^([a-z-]+)=[0-9.]+$ ]] && [[ " $SAMPLING_KEYS " == *" ${BASH_REMATCH[1]} "* ]] ||
+          die "\"$w\": use key=number with keys: $SAMPLING_KEYS"
+      done
+      ;;
+    *) [[ "$(sampling_profile "$value" "")" != unknown* ]] || die "no profile \"$value\" in $LOCALAI_SAMPLING" ;;
+  esac
+  case "$who" in
+    agent | chat | code)
+      set_conf "${who^^}_SAMPLING" "$value"
+      local var
+      var="$(role_var "$who")"
+      sampling_report "$who" "$value" "$(model_path "${!var}")"
+      ;;
+    fim | fim_cpu) die "autocomplete: llama.vim sends its own sampling with every request" ;;
+    *)
+      grep -qx "\[$who\]" "$LOCALAI_EXTRA" 2>/dev/null || die "no role or own model \"$who\" (roles: agent chat code)"
+      [ "$value" != template ] || die "template is models.ini.in's values for the roles; for $who use auto, a profile (e.g. qwen) or key=value"
+      awk -v id="[$who]" -v val="$value" '
+        /^\[/ { if (in_s && !done) { print "sampling = " val; done = 1 } in_s = ($0 == id) }
+        in_s && /^sampling *=/ { if (!done) print "sampling = " val; done = 1; next }
+        { print }
+        END { if (in_s && !done) print "sampling = " val }' "$LOCALAI_EXTRA" >"$LOCALAI_EXTRA.tmp" &&
+        mv "$LOCALAI_EXTRA.tmp" "$LOCALAI_EXTRA"
+      sampling_report "$who" "$value" "$(model_path "$(own_model "$who")")" own
+      ;;
+  esac
+  restart_for agent
+}
+
 model_list() {
   local role var prefix val path ok
   printf '%-8s %-44s %s\n' role model "used by"
@@ -510,7 +594,15 @@ model_list() {
     path="$(model_path "$val")"
     ok=""
     [ -s "$path" ] || ok="  ${_c_err}(missing)${_c_off}"
-    printf '%-8s %-44s %s%s\n' "$role" "$val" "$(role_desc "$role")" "$ok"
+    local samp=""
+    case "$role" in
+      agent | chat | code)
+        local sv="${role^^}_SAMPLING"
+        samp="$(sampling_profile "${!sv:-auto}" "$path" | cut -d'|' -f1)"
+        samp="  [sampling: $samp]"
+        ;;
+    esac
+    printf '%-8s %-44s %s%s%s\n' "$role" "$val" "$(role_desc "$role")" "$samp" "$ok"
   done
   if [ -s "$LOCALAI_EXTRA" ]; then
     echo
@@ -533,10 +625,11 @@ restart_for() {
 }
 
 model_use() {
-  local role="" model="" ctx="" device="" force=""
+  local role="" model="" ctx="" device="" force="" sampling=auto
   while [ $# -gt 0 ]; do
     case "$1" in
       --ctx) ctx="$2"; shift 2 ;;
+      --sampling) sampling="$2"; shift 2 ;;
       --device) device="$2"; shift 2 ;;
       --force) force=1; shift ;;
       -*) die "unknown option $1" ;;
@@ -585,7 +678,15 @@ model_use() {
     fi
   fi
   [ -n "$device" ] && { set_conf "${prefix}_DEVICE" "$device"; info "${prefix}_DEVICE=$device"; }
-  case "$role" in fim | fim_cpu) ;; *) dim "sampling settings in models.ini.in are tuned for Qwen; other families may want their own" ;; esac
+  case "$role" in
+    agent | chat | code)
+      # a new model gets its family's settings unless --sampling says otherwise
+      [ "$sampling" = auto ] || [[ "$(sampling_profile "$sampling" "")" != unknown* ]] || [[ "$sampling" == *=* ]] ||
+        die "no sampling profile \"$sampling\" in $LOCALAI_SAMPLING"
+      set_conf "${prefix}_SAMPLING" "$sampling"
+      sampling_report "$role" "$sampling" "$(model_path "$value")"
+      ;;
+  esac
   restart_for "$role"
 }
 
@@ -620,18 +721,20 @@ model_search() {
 }
 
 model_add() {
-  local id="" model="" ctx="" device="none"
+  local id="" model="" ctx="" device="none" sampling=auto
   while [ $# -gt 0 ]; do
     case "$1" in
       --ctx) ctx="$2"; shift 2 ;;
+      --sampling) sampling="$2"; shift 2 ;;
       --device) device="$2"; shift 2 ;;
       -*) die "unknown option $1" ;;
       *) if [ -z "$id" ]; then id="$1"; else model="$1"; fi; shift ;;
     esac
   done
-  [ -n "$id" ] || die "usage: localai model add ID [MODEL] [--ctx N] [--device none|intel|nvidia]"
+  [ -n "$id" ] || die "usage: localai model add ID [MODEL] [--ctx N] [--device none|intel|nvidia] [--sampling S]"
   [[ "$id" =~ ^[A-Za-z0-9._-]+$ ]] || die "the id may only have letters, digits, . _ -"
   case "$id" in qwen-agent | qwen-chat | qwen-code) die "$id is a role: localai model use agent|chat|code" ;; esac
+  [ "$sampling" != template ] || die "--sampling template is for the roles; for own models use auto, a profile (e.g. qwen) or key=value"
   if [ -z "$model" ]; then
     local line
     line="$(do_scan | scan_lines chat | pick "model for $id" "\"$MODELS_PY\" info {2}")" || die "cancelled"
@@ -650,6 +753,7 @@ model_add() {
 
 [$id]
 model = $value
+sampling = $sampling
 ctx-size = $ctx
 device = $device
 n-gpu-layers = auto
@@ -665,6 +769,7 @@ cache-reuse = 256
 sleep-idle-seconds = $IDLE_SECONDS
 EOF
   info "added $id ($value, ctx $ctx) to $LOCALAI_EXTRA"
+  sampling_report "$id" "$sampling" "$(model_path "$value")" own
   dim "Neovim: <leader>am lists it under the local router; browser chat: pick it at http://127.0.0.1:$ROUTER_PORT"
   dim "OpenCode by hand: \"$id\": { \"name\": \"$id\", \"modelID\": \"$id\", \"limit\": { \"context\": $ctx, \"output\": 4096 } } under providers.local.models"
   restart_for agent
@@ -692,6 +797,7 @@ cmd_model() {
     search) model_search "$*" ;;
     add) model_add "$@" ;;
     remove | rm) model_remove "${1:-}" ;;
+    sampling) model_sampling "$@" ;;
     info)
       need_py
       [ -n "${1:-}" ] || die "usage: localai model info MODEL"
@@ -699,7 +805,7 @@ cmd_model() {
       [ -f "$p" ] || [[ "$p" == ollama:* ]] || p="$(model_path "$p")"
       "$MODELS_PY" info "$p"
       ;;
-    *) die "usage: localai model [list|scan|use|search|add|remove|info] (localai help)" ;;
+    *) die "usage: localai model [list|scan|use|search|add|remove|sampling|info] (localai help)" ;;
   esac
 }
 
