@@ -68,6 +68,7 @@ known_files() {
   for f in "${UNITS[@]}"; do echo "$HOME/.config/systemd/user/$f"; done
   echo "$HOME/.config/localai/localai.conf"
   echo "$HOME/.config/localai/models.ini.in"
+  echo "$HOME/.config/localai/sampling.conf"
   for f in Dockerfile entrypoint.sh offline.cmake settings.json claude.json cpp-report; do
     echo "$STATE/docker/$f"
   done

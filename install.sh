@@ -198,6 +198,14 @@ else
   put 644 "$here/config/localai.conf" "$HOME/.config/localai/localai.conf"
 fi
 put 644 "$here/config/models.ini.in" "$HOME/.config/localai/models.ini.in"
+# sampling per model family: refreshed unless you edited it since the last install
+samp="$HOME/.config/localai/sampling.conf"
+if [ -e "$samp" ] && ! cmp -s "$samp" "$here/config/sampling.conf" &&
+  ! grep -qxF "$(sha256sum "$samp" 2>/dev/null | cut -d' ' -f1)  $samp" "$STATE/manifest.sha256" 2>/dev/null; then
+  dim "keeping your edited ~/.config/localai/sampling.conf (new defaults: $here/config/sampling.conf)"
+else
+  put 644 "$here/config/sampling.conf" "$samp"
+fi
 if [ -e "$HOME/.config/localai/localai.conf" ] && ! grep -q '^CODE_MODEL=' "$HOME/.config/localai/localai.conf"; then
   warn "your localai.conf predates the Claude Code preset; appending CODE_* and LLM_SOCKET defaults"
   [ "$DRY" = 1 ] || sed -n '/^# Claude Code in the offline Docker container/,/^LLM_SOCKET=/p' \

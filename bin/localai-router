@@ -44,10 +44,36 @@ render() {
     -e "s|@CACHE_TYPE@|$CACHE_TYPE|g" -e "s|@IDLE_SECONDS@|$IDLE_SECONDS|g" \
     -e "s|@FIT_TARGET@|$FIT_TARGET|g"
 }
+# each role's sampling (localai model sampling): replaces models.ini.in's Qwen values in
+# [qwen-agent] / [qwen-chat] / [qwen-code] unless it is "template"
+apply_sampling() {
+  local role path prof
+  for role in AGENT CHAT CODE; do
+    case "$role" in AGENT) path="$agent_path" ;; CHAT) path="$chat_path" ;; CODE) path="$code_path" ;; esac
+    local var="${role}_SAMPLING"
+    prof="$(sampling_profile "${!var:-auto}" "$path")"
+    case "$prof" in unknown*) warn "${prof##*|}" ;; esac
+    export "S_$role=$(sampling_lines "$(cut -d'|' -f2 <<<"$prof")" role)"
+  done
+  awk -v keys="$SAMPLING_KEYS" '
+    BEGIN {
+      n = split(keys, k, " "); for (i = 1; i <= n; i++) isk[k[i]] = 1
+      set["[qwen-agent]"] = ENVIRON["S_AGENT"]; set["[qwen-chat]"] = ENVIRON["S_CHAT"]; set["[qwen-code]"] = ENVIRON["S_CODE"]
+    }
+    function flush() { if (cur in set && set[cur] != "") print set[cur] }
+    /^\[/ { flush(); cur = $0; print; next }
+    {
+      key = $0; sub(/[ \t]*=.*/, "", key); gsub(/^[ \t]+/, "", key)
+      if (cur in set && set[cur] != "" && (key in isk)) next
+      print
+    }
+    END { flush() }'
+}
+
 # your own models (localai model add): device names and model references resolved here
 render_extra() {
   [ -r "$LOCALAI_EXTRA" ] || return 0
-  local line key val
+  local line key val own_path=""
   echo
   while IFS= read -r line || [ -n "$line" ]; do
     case "$line" in
@@ -55,7 +81,8 @@ render_extra() {
     esac
     key="${line%%=*}" key="${key//[[:space:]]/}" val="${line#*=}" val="${val#"${val%%[![:space:]]*}"}"
     case "$key" in
-      model) echo "model = $(model_path "$val")" ;;
+      model) own_path="$(model_path "$val")"; echo "model = $own_path" ;;
+      sampling) sampling_lines "$(sampling_profile "$val" "$own_path" | cut -d'|' -f2)" own ;;
       device) echo "device = $(resolve_device "$val")" ;;
       n-gpu-layers) echo "n-gpu-layers = $(ngl_for "$(resolve_device "${extra_dev:-none}")" "$val")" ;;
       *) echo "$line" ;;
@@ -65,7 +92,7 @@ render_extra() {
   done <"$LOCALAI_EXTRA"
 }
 
-{ render; render_extra; } >"$out"
+{ render | apply_sampling; render_extra; } >"$out"
 if grep -q '@[A-Z_]*@' "$out"; then
   die "unfilled placeholder in $out: $(grep -o '@[A-Z_]*@' "$out" | sort -u | tr '\n' ' ')"
 fi

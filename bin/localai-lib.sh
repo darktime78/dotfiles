@@ -164,6 +164,75 @@ model_path() {
 
 LOCALAI_EXTRA="${LOCALAI_EXTRA:-$HOME/.config/localai/extra-models.ini}"
 
+# ---------------------------------------------------------------------------- sampling
+# Settings per model family: ~/.config/localai/sampling.conf (config/sampling.conf).
+# *_SAMPLING in localai.conf (and `sampling =` of own models): auto (default: by family),
+# a profile name, template (models.ini.in's Qwen values), or "temp=0.2 top-k=40 …".
+LOCALAI_SAMPLING="${LOCALAI_SAMPLING:-$HOME/.config/localai/sampling.conf}"
+SAMPLING_KEYS="temp top-p top-k min-p presence-penalty repeat-penalty"
+
+_trim() {
+  local s="$1"
+  s="${s#"${s%%[![:space:]]*}"}"
+  printf '%s' "${s%"${s##*[![:space:]]}"}"
+}
+
+sampling_table() { # profile lines "name | pattern | settings | note"
+  if [ -r "$LOCALAI_SAMPLING" ]; then
+    grep -vE '^[[:space:]]*(#|$)' "$LOCALAI_SAMPLING"
+  else # no file (yet): Qwen as before, generic for the rest
+    printf '%s\n' 'qwen | qwen | template temp=0.7 top-p=0.8 top-k=20 |' \
+      'default | . | temp=0.7 top-p=0.95 top-k=40 min-p=0.05 |'
+  fi
+}
+
+# model_family PATH: "architecture name filename" in lower case (what patterns are tested on)
+model_family() {
+  local meta
+  meta="$("$(dirname "${BASH_SOURCE[0]}")/localai-models" family "$1" 2>/dev/null | tr '\t' ' ')"
+  printf '%s %s\n' "$meta" "$(basename "$1")" | tr '[:upper:]' '[:lower:]'
+}
+
+# sampling_profile VALUE PATH: "name|settings|note" for a *_SAMPLING value and a model file
+sampling_profile() {
+  local value="${1:-auto}" path="${2:-}" fam="" name pat set note
+  case "$value" in
+    template) echo "template|template|"; return ;;
+    *=*) echo "custom|$value|"; return ;;
+  esac
+  [ "$value" = auto ] && fam="$(model_family "$path")"
+  while IFS='|' read -r name pat set note; do
+    name="$(_trim "$name")" pat="$(_trim "$pat")"
+    if [ "$value" = auto ]; then
+      [[ "$fam" =~ $pat ]] || continue
+    else
+      [ "$name" = "$value" ] || continue
+    fi
+    echo "$name|$(_trim "$set")|$(_trim "$note")"
+    return
+  done < <(sampling_table)
+  if [ "$value" = auto ]; then echo "template|template|"; else echo "unknown|template|no profile \"$value\" in $LOCALAI_SAMPLING"; fi
+}
+
+# sampling_lines SETTINGS [role|own]: "key = value" for every sampling key. For a role,
+# "template" prints nothing (models.ini.in's values stay); for own models its values count.
+sampling_lines() {
+  local set="$1" ctx="${2:-role}" w k
+  declare -A v=([temp]=0.8 [top-p]=1.0 [top-k]=0 [min-p]=0.0 [presence-penalty]=0.0 [repeat-penalty]=1.0)
+  if [ "$ctx" = role ] && [[ " $set " == *" template "* ]]; then return 0; fi
+  for w in $set; do
+    case "$w" in
+      *=*) k="${w%%=*}"; [ -n "${v[$k]+x}" ] && v[$k]="${w#*=}" ;;
+    esac
+  done
+  for k in $SAMPLING_KEYS; do echo "$k = ${v[$k]}"; done
+}
+
+# sampling_build SETTINGS: the llama.cpp build the profile needs (empty: any)
+sampling_build() { local w; for w in $1; do case "$w" in build=*) echo "${w#build=}" ;; esac; done; }
+
+llama_build() { llama-server --version 2>&1 | sed -n 's/^version: \([0-9]*\).*/\1/p' | head -n1; }
+
 health() { # health PORT -> 0 when /health answers 200
   [ "$(curl -s -o /dev/null -w '%{http_code}' --max-time 2 "http://127.0.0.1:$1/health" 2>/dev/null)" = 200 ]
 }
