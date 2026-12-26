@@ -179,7 +179,8 @@
     "height": 12,
     "modules-left": [
       "custom/fim",
-      "custom/router"
+      "custom/router",
+      "custom/studio"
     ],
     "modules-right": [
       "mpd",
@@ -212,6 +213,18 @@
         "off": "<span background='#445d67' foreground='#2f343f'>\ue0b8</span><span background='#445d67' foreground='#000000' font_family='Hack Nerd Font Propo'>\uf0ec</span><span background='#3b4549' foreground='#445d67'>\ue0b8</span><span background='#3b4549' foreground='#9aa0a6'>Router</span><span background='#2f343f' foreground='#3b4549'>\ue0b8</span>"
       },
       "on-click": "$HOME/.local/bin/bar-service router toggle"
+    },
+    "custom/studio": {
+      "exec": "$HOME/.local/bin/bar-service studio",
+      "return-type": "json",
+      "interval": 120,
+      "signal": 9,
+      "format": "{icon}",
+      "format-icons": {
+        "on": "<span background='#c77a69' foreground='#2f343f'>\ue0b8</span><span background='#c77a69' foreground='#000000' font_family='Hack Nerd Font Propo'>\uf179</span><span background='#8e665d' foreground='#c77a69'>\ue0b8</span><span background='#8e665d' foreground='#eef6eb'>Mac</span><span background='#2f343f' foreground='#8e665d'>\ue0b8</span>",
+        "off": "<span background='#445d67' foreground='#2f343f'>\ue0b8</span><span background='#445d67' foreground='#000000' font_family='Hack Nerd Font Propo'>\uf179</span><span background='#3b4549' foreground='#445d67'>\ue0b8</span><span background='#3b4549' foreground='#9aa0a6'>Mac</span><span background='#2f343f' foreground='#3b4549'>\ue0b8</span>"
+      },
+      "on-click": "$HOME/.local/bin/bar-service studio toggle"
     },
     "mpd": {
       "format": "<span background='#597262' foreground='#2f343f'>\ue0b8</span><span background='#597262' foreground='#000000' font_family='Hack Nerd Font Propo'>{stateIcon}</span><span background='#4d504e' foreground='#597262'>\ue0b8</span><span background='#4d504e' foreground='#eef6eb'>{artist} - {title}</span><span background='#2f343f' foreground='#4d504e'>\ue0b8</span>",

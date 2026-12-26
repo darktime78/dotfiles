@@ -67,6 +67,11 @@ seg battery right GREEN
 sketchybar --set battery update_freq=60 script="$PLUGINS/battery.sh" \
 	--subscribe battery power_source_change system_woke
 
+# AI server (mac-studio-ai-server): its mode; hidden on other Macs. Click: the web chat.
+seg aiserver right OLIVE
+sketchybar --set aiserver icon="$ICON_STUDIO" update_freq=30 script="$PLUGINS/aiserver.sh" \
+	click_script="open https://localhost" --subscribe aiserver system_woke
+
 seg disk right GREY
 sketchybar --set disk icon="$ICON_DISK" update_freq=120 script="$PLUGINS/disk.sh"
 

@@ -67,8 +67,8 @@ config).
 
 Top: workspaces · eye (auto lock on / off) · volume · brightness · free memory · free
 disk · power profile · battery · load · keyboard layout · time · tray.
-Bottom: FIM / Router (LocalAI on / off) · music · network speed · Wi-Fi · traffic since
-reset · Bluetooth · date.
+Bottom: FIM / Router (LocalAI on / off) · Mac (agents on the Mac Studio, `localai studio`) ·
+music · network speed · Wi-Fi · traffic since reset · Bluetooth · date.
 
 | Click | Does |
 |---|---|
@@ -80,6 +80,7 @@ reset · Bluetooth · date.
 | traffic | right click: reset |
 | Bluetooth | bluetoothctl |
 | FIM / Router | start / stop that service (`~/.config/dotfiles/services.conf`) |
+| Mac | bright: the agents use the Mac Studio now, grey: the laptop's models. Click: `localai studio on` / `off`; tooltip: who answers |
 | date | calendar (sway: hover, scroll for other months; i3: click) |
 
 Idle, the same on sway and i3: 4 min dim, 5 min lock, 5.5 min screen off, 15 min

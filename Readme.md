@@ -98,7 +98,7 @@ launcher, `$mod+c` Docker apps, `$mod+1…0` workspaces, `$mod+Shift+e` power me
 | this machine only (screens, input) | `~/.config/sway/config.local`, `~/.config/i3/config.local`, `~/.xinitrc.local` |
 | font size of this machine | `~/.config/alacritty/local.toml`, `~/.config/ghostty/local` |
 | your git name and email | `~/.gitconfig.local` (install.sh asks) |
-| LocalAI buttons on the bar | `~/.config/dotfiles/services.conf` |
+| LocalAI buttons on the bar (FIM, Router, Mac) | `~/.config/dotfiles/services.conf` |
 | Docker apps | `~/.config/docker/dockerfunc`, then `docker-launchers` for rofi |
 | what opens files on double-click (PCManFM, xdg-open) | `default-apps zed` (default if installed), `nvim`, `sublime`, `code`; `default-apps --show` |
 | Zed editor settings | `~/.config/zed/settings.json`: written once from `install/templates/zed/`, then yours (Zed edits it too) |
@@ -203,7 +203,51 @@ localai status                          # what is running
 localai uninstall                       # removes what it installed
 ```
 
-Everything else: [arch-local-ai/README.md](arch-local-ai/README.md).
+Everything else: [arch-local-ai/README.md](arch-local-ai/README.md). With a Mac Studio at
+home: [Laptop and Mac Studio together](#laptop-and-mac-studio-together).
+
+## Laptop and Mac Studio together
+
+The laptop runs [arch-local-ai](arch-local-ai/README.md); a Mac Studio at home runs
+[mac-studio-ai-server](https://github.com/darktime78/mac-studio-ai-server) (big models in a
+sandbox, Docker services, pf firewall). These dotfiles go on both, and the parts know each other:
+
+| On the laptop | What it does with the Mac Studio |
+|---|---|
+| `localai studio` (arch-local-ai) | OpenCode, `claude-local` and `<leader>ae` use the Mac's Laguna / Qwen4 when it answers, the laptop's Qwen3.5 when it doesn't (train, Mac asleep, its engine stopped). Autocomplete stays on the MX350 |
+| Neovim | statusline `󰚩 fim● qwen● mac●`; `<leader>aM` who answers now; `:LocalAI studio on\|off\|test`; `<leader>am` lists the Mac's models |
+| bottom bar (waybar, polybar) | the **Mac** button: bright = agents on the Mac, grey = on the laptop; click switches; the tooltip says who answers |
+| `mac-desktop` | the Mac's screen over an SSH tunnel (Remmina) |
+| nvim-cpp container | follows by itself: it mounts the same OpenCode config and `localai.conf` |
+
+| On the Mac Studio | |
+|---|---|
+| SketchyBar | **AI** item: the server's mode (`ai`, `glimmer`, `nano`, `flash`, `uncensored`, `creative`, `off`); click opens the web chat. Hidden on other Macs |
+| Neovim | `<leader>am` lists "This Mac's AI server" after `./install.sh key nvim` in mac-studio-ai-server |
+| shell, tmux, Neovim | the same keys as on the laptop (`./install.sh` here, profile `macos`) |
+
+Setup, once:
+
+```sh
+# Mac Studio
+cd ~/mac-studio-ai-server && ./install.sh all     # the server (its README)
+~/.dotfiles/install.sh                            # bar, shell, Neovim (optional on a server)
+./install.sh key laptop-arch                      # prints the laptop's key (sk-…)
+
+# laptop (Arch, with arch-local-ai installed)
+~/mac-studio-ai-server/clients/linux/setup-client.sh 192.168.1.20 sk-… alex   # alex = your user on the Mac
+localai studio test                               # "answered by: studio"
+```
+
+`setup-client.sh` sees arch-local-ai and changes nothing of it: it runs `localai studio setup`,
+adds the agents `@analyst` `@architect` `@reviewer`, and writes `LLM_BASE_URL` / `LLM_API_KEY` to
+`~/.zshrc.local` (`~/.zshrc` is a link into this repo and stays as it is).
+
+**AmneziaVPN.** With the VPN on, the laptop may not reach the Mac's LAN address: then
+`localai studio` simply uses the laptop's models (the Mac button turns grey). To keep the Mac
+at home while on VPN, add its address (e.g. `192.168.1.20`) to AmneziaVPN's split tunnelling
+as "not through the VPN". The firewall here needs nothing: it limits what comes in, and the
+Mac Studio's own pf lets in only the laptops from its `LAPTOP_IPS`.
 
 ## YubiKey
 

@@ -39,10 +39,17 @@ toggle)
 	echo "${out//@LABEL@/$label}"
 	;;
 *)
+	# TIP[NAME]: its output (colours and quotes removed) leads the tooltip
+	tip=""
+	if [[ -n ${TIP[$NAME]:-} ]]; then
+		tip=$(bash -c "${TIP[$NAME]}" 2>/dev/null | sed -e 's/\x1b\[[0-9;]*m//g' -e 's/["\\]//g' -e 's/\t/ /g' | head -n 8 |
+			sed -e ':a' -e 'N' -e '$!ba' -e 's/\n/\\n/g')
+		[[ -n $tip ]] && tip="$tip\\n"
+	fi
 	if running; then
-		printf '{"text": "%s", "alt": "on", "class": "on", "tooltip": "%s is running\\nClick: stop"}\n' "$label" "$label"
+		printf '{"text": "%s", "alt": "on", "class": "on", "tooltip": "%s%s is running\\nClick: stop"}\n' "$label" "$tip" "$label"
 	else
-		printf '{"text": "%s", "alt": "off", "class": "off", "tooltip": "%s is stopped\\nClick: start"}\n' "$label" "$label"
+		printf '{"text": "%s", "alt": "off", "class": "off", "tooltip": "%s%s is stopped\\nClick: start"}\n' "$label" "$tip" "$label"
 	fi
 	;;
 esac

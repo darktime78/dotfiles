@@ -73,9 +73,10 @@ I = dict(
     play='\uf04b', pause='\uf04c',
     down='\uf063', up='\uf062', wifi='\uf1eb', signal='\uf012', eth='\uf0e8', net_down='\uf1eb',
     total_down='\uf063', total_up='\uf062', bt='\uf294',
-    fim='\uf121', router='\uf0ec',
+    fim='\uf121', router='\uf0ec', studio='\uf179',
 )
-SERVICES = (("fim", I['fim'], "FIM"), ("router", I['router'], "Router"))
+# bottom-bar buttons (services.conf): LocalAI's servers, and the Mac Studio (localai studio)
+SERVICES = (("fim", I['fim'], "FIM"), ("router", I['router'], "Router"), ("studio", I['studio'], "Mac"))
 FLAGS = {"us": "🇺🇸", "gb": "🇬🇧", "ru": "🇷🇺", "ua": "🇺🇦", "de": "🇩🇪",
          "fr": "🇫🇷", "es": "🇪🇸", "it": "🇮🇹", "pl": "🇵🇱", "by": "🇧🇾"}
 
