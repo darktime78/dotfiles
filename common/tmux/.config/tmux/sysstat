@@ -1,0 +1,218 @@
+#!/usr/bin/env bash
+#
+# sysstat: the system block of the tmux status line (powerline.tmuxtheme), after the uptime:
+#
+#     home disk used/all  RAM used/all  load  CPU% busy/all-cores  interface IP  ↑up ↓down
+#
+# Numbers only. Colours by how full / busy: light green up to 30 %, yellow up to 60 %,
+# orange up to 80 %, red above (load: per core). A core counts as busy when it was busier
+# than TMUX_SYSSTAT_BUSY % (default 50) since the last refresh. Traffic is per second.
+#
+# Fast: tmux runs it once per status-interval; /proc and /sys are read with bash builtins,
+# df and ip run at most every 30 and 10 s (cached in $XDG_RUNTIME_DIR). The interface is the
+# one traffic to the internet takes (with a VPN up: the VPN's).
+# Output: tmux styles from the status bar's background into the clock's segment.
+#
+# Saving resources: on the desktop the bar (waybar / polybar) shows all of this, so while one
+# runs the block is left out and nothing is measured, unless a tmux client is attached over
+# SSH (then the status line is the only place to see it). Checked every 10 s.
+#   tmux set-environment -g TMUX_SYSSTAT always   always show it   (never: never; auto: default)
+
+BUSY=${TMUX_SYSSTAT_BUSY:-50}
+STATE=${XDG_RUNTIME_DIR:-/tmp}/tmux-sysstat-$UID
+SEP=$'\xee\x82\xb2' THIN=$'\xee\x82\xb3' # powerline arrows, as UTF-8 bytes (any bash)
+BAR=232 B1=234 B2=236 B3=235 NEXT=237 # backgrounds: status bar, stats, IP, traffic, clock
+DIM=240 TXT=250
+
+NOW_S=${EPOCHSECONDS:-$(date +%s)}
+
+colour() { # PERCENT -> C
+	if (($1 <= 30)); then C=114   # light green
+	elif (($1 <= 60)); then C=221 # yellow
+	elif (($1 <= 80)); then C=208 # orange
+	else C=203; fi                # red
+}
+
+# bytes -> "512M", "1.2G", "476G"
+human() {
+	local v=$1 u=B units=(B K M G T P) i=0
+	while ((v >= 1024 * 1000 && i < 5)); do v=$((v / 1024)); ((i++)); done
+	if ((v >= 1000 && i < 5)); then
+		v=$((v * 10 / 1024)); ((i++))
+		if ((v < 100)); then H="$((v / 10)).$((v % 10))${units[i]}"; return; fi
+		v=$((v / 10))
+	fi
+	H="$v${units[i]}"
+}
+# used/all with one unit when both have it: "5.2/31G", else "980M/1.0T"
+pair() {
+	local a b
+	human "$1"; a=$H
+	human "$2"; b=$H
+	if [[ ${a: -1} == "${b: -1}" ]]; then H="${a%?}/$b"; else H="$a/$b"; fi
+}
+
+# one line of a command's output (first or last), cached for SECONDS
+cached() { # NAME SECONDS first|last COMMAND...
+	local f=$STATE.$1 t=0 v which=$3
+	if [[ -r $f ]]; then
+		{ read -r t; IFS= read -r v; } <"$f"
+		((NOW_S - t < $2)) && { R=$v; return; }
+	fi
+	shift 3
+	v=$("$@" 2>/dev/null)
+	if [[ $which == first ]]; then v=${v%%$'\n'*}; else v=${v##*$'\n'}; fi
+	printf '%s\n%s\n' "$NOW_S" "$v" >"$f.$$" && mv -f "$f.$$" "$f"
+	R=$v
+}
+
+# ---- a bar on the desktop shows it already: only the arrow into the clock
+case ${TMUX_SYSSTAT:-auto} in
+never) skip=1 ;;
+always) skip=0 ;;
+*)
+	skip=0
+	cached bar 10 first sh -c 'pgrep -u "$(id -u)" -x "waybar|polybar" >/dev/null && echo yes'
+	if [[ $R == yes ]]; then
+		skip=1
+		# ... unless someone is in tmux over SSH
+		cached sshclient 10 first sh -c 'for p in $(tmux list-clients -F "#{client_pid}" 2>/dev/null); do
+			tr "\0" "\n" <"/proc/$p/environ" 2>/dev/null | grep -q "^SSH_CONNECTION=" && { echo yes; exit; }
+		done'
+		[[ $R == yes ]] && skip=0
+	fi
+	;;
+esac
+if ((skip)); then
+	printf '%s' "#[fg=colour$NEXT,bg=colour$BAR]$SEP"
+	exit 0
+fi
+
+out="#[fg=colour$B1,bg=colour$BAR]$SEP#[bg=colour$B1]"
+add_stat() { # TEXT (already coloured)
+	[[ -n $first ]] && out+=" #[fg=colour$DIM]$THIN"
+	out+=" $1"
+	first=1
+}
+first=""
+new_state=""
+
+if [[ -r /proc/stat ]]; then
+	# milliseconds now (bash 5), the previous run: time, rx, tx, interface, "cpuN total idle"
+	now=${EPOCHREALTIME:-$NOW_S.000000}
+	NOW_MS=$((${now%.*} * 1000 + 10#${now#*.} / 1000))
+	declare -A P_TOT=() P_IDLE=()
+	P_MS=0 P_RX=0 P_TX=0 P_DEV=""
+	if [[ -r $STATE ]]; then
+		{
+			read -r P_MS P_RX P_TX P_DEV
+			while read -r n t i; do P_TOT[$n]=$t P_IDLE[$n]=$i; done
+		} <"$STATE"
+	fi
+
+	# ---- disk: the filesystem of your home
+	cached df 30 last df -Pk -- "$HOME"
+	read -r _ size used _ <<<"$R"
+	if [[ $size =~ ^[0-9]+$ ]] && ((size > 0)); then
+		colour $((used * 100 / size)); pair $((used * 1024)) $((size * 1024))
+		add_stat "#[fg=colour$C]$H"
+	fi
+
+	# ---- RAM: used = total - available
+	total=0 avail=0
+	while read -r k v _; do
+		case $k in
+		MemTotal:) total=$v ;;
+		MemAvailable:) avail=$v; break ;;
+		esac
+	done </proc/meminfo
+	if ((total > 0)); then
+		colour $(((total - avail) * 100 / total)); pair $(((total - avail) * 1024)) $((total * 1024))
+		add_stat "#[fg=colour$C]$H"
+	fi
+
+	# ---- CPU: % since the last refresh, busy cores / all
+	cores=0 busy=0 cpu=0
+	while read -r n u ni s id io irq sirq st _; do
+		[[ $n == cpu* ]] || break
+		t=$((u + ni + s + id + io + irq + sirq + st)) i=$((id + io))
+		new_state+="$n $t $i"$'\n'
+		dt=$((t - ${P_TOT[$n]:-0})) di=$((i - ${P_IDLE[$n]:-0}))
+		((dt > 0)) && pct=$(((dt - di) * 100 / dt)) || pct=0
+		if [[ $n == cpu ]]; then
+			cpu=$pct
+		else
+			((cores++))
+			((pct > BUSY)) && ((busy++))
+		fi
+	done </proc/stat
+
+	# ---- load (1 min), coloured per core
+	read -r load _ </proc/loadavg
+	l=${load%.*}${load#*.}
+	colour $((10#$l * 100 / 100 / (cores > 0 ? cores : 1)))
+	add_stat "#[fg=colour$C]$load"
+
+	colour "$cpu"; c1=$C
+	colour $((busy * 100 / (cores > 0 ? cores : 1)))
+	add_stat "#[fg=colour$c1]$cpu%#[fg=colour$C] $busy/$cores"
+
+	# ---- interface and address traffic to the internet takes
+	cached route 10 first ip -4 route get 1.1.1.1
+	dev="" ip=""
+	set -- $R
+	while (($#)); do
+		case $1 in dev) dev=$2 ;; src) ip=$2 ;; esac
+		shift
+	done
+	if [[ -z $dev ]]; then # no route to the internet: the default route's interface
+		while read -r d dest _ _ _ _ _ mask _; do
+			[[ $dest == 00000000 && $mask == 00000000 ]] && { dev=$d; break; }
+		done </proc/net/route
+	fi
+	out+=" #[fg=colour$B2,bg=colour$B1]$SEP#[bg=colour$B2]"
+	if [[ -n $dev ]]; then
+		out+=" #[fg=colour$DIM]$dev #[fg=colour$TXT]${ip:--}"
+	else
+		out+=" #[fg=colour$DIM]offline"
+	fi
+
+	# ---- traffic per second on that interface
+	rx=0 tx=0
+	if [[ -n $dev && -r /sys/class/net/$dev/statistics/rx_bytes ]]; then
+		read -r rx </sys/class/net/"$dev"/statistics/rx_bytes
+		read -r tx </sys/class/net/"$dev"/statistics/tx_bytes
+	fi
+	out+=" #[fg=colour$B3,bg=colour$B2]$SEP#[bg=colour$B3]"
+	dms=$((NOW_MS - P_MS))
+	if [[ $dev == "$P_DEV" ]] && ((P_MS > 0 && dms > 0 && rx >= P_RX && tx >= P_TX)); then
+		human $(((tx - P_TX) * 1000 / dms)); up=$H
+		human $(((rx - P_RX) * 1000 / dms)); down=$H
+	else
+		up=0B down=0B
+	fi
+	out+=" #[fg=colour$DIM]↑#[fg=colour$TXT]$up #[fg=colour$DIM]↓#[fg=colour$TXT]$down"
+
+	printf '%s %s %s %s\n%s' "$NOW_MS" "$rx" "$tx" "$dev" "$new_state" >"$STATE.$$" && mv -f "$STATE.$$" "$STATE"
+	out+=" #[fg=colour$NEXT,bg=colour$B3]$SEP"
+else
+	# ---- macOS and others (bash 3.2 there): disk, load, cores (no /proc)
+	cached df 30 last df -Pk -- "$HOME"
+	read -r _ size used _ <<<"$R"
+	if [[ $size =~ ^[0-9]+$ ]] && ((size > 0)); then
+		colour $((used * 100 / size)); pair $((used * 1024)) $((size * 1024))
+		add_stat "#[fg=colour$C]$H"
+	fi
+	cached ncpu 3600 first sysctl -n hw.ncpu
+	cores=${R:-1}
+	cached load 2 first sysctl -n vm.loadavg
+	read -r _ load _ <<<"$R"
+	if [[ -n $load ]]; then
+		l=${load%.*}${load#*.}
+		colour $((10#$l / (cores > 0 ? cores : 1)))
+		add_stat "#[fg=colour$C]$load#[fg=colour$DIM] $cores"
+	fi
+	out+=" #[fg=colour$NEXT,bg=colour$B1]$SEP"
+fi
+
+printf '%s' "$out"
