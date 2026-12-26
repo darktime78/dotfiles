@@ -55,20 +55,21 @@ if [ -r "$CONF" ]; then
   m="${m/\$HOME/$HOME}"
   [ -n "$m" ] && MODELS_DIR="$m"
 fi
-UNITS=(localai-router.service localai-fim.service localai-sock.service localai-ctl.service)
+UNITS=(localai-router.service localai-fim.service localai-sock.service localai-ctl.service localai-studio.service)
 IMAGE="localai/claude-code-offline"
 VOLUME="claude-local-config"
 
 # files install.sh places (used when there is no manifest, i.e. installs before it existed)
 known_files() {
   local f
-  for f in localai localai-fim localai-router localai-sock localai-ctl localai-lib.sh localai-models cpp-report dupes-report claude-local; do
+  for f in localai localai-fim localai-router localai-sock localai-ctl localai-studio localai-lib.sh localai-models cpp-report dupes-report claude-local; do
     echo "$HOME/.local/bin/$f"
   done
   for f in "${UNITS[@]}"; do echo "$HOME/.config/systemd/user/$f"; done
   echo "$HOME/.config/localai/localai.conf"
   echo "$HOME/.config/localai/models.ini.in"
   echo "$HOME/.config/localai/sampling.conf"
+  echo "$HOME/.config/localai/studio.key"
   for f in Dockerfile entrypoint.sh offline.cmake settings.json claude.json cpp-report; do
     echo "$STATE/docker/$f"
   done

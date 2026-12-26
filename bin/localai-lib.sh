@@ -29,6 +29,9 @@ load_conf() {
   LLM_SOCKET="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/localai-sock/llm.sock"
   CTL_SOCKET="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/localai-ctl/ctl.sock"
   THREADS=4 THREADS_BATCH=8 IDLE_SECONDS=1200 CACHE_TYPE=q8_0
+  STUDIO_ENABLED=0 STUDIO_URL="" STUDIO_PORT=8090 STUDIO_MODE=auto STUDIO_CHECK_SECONDS=15
+  STUDIO_MAP="qwen-agent=coder qwen-chat=assistant qwen-code=coder"
+  STUDIO_KEY_FILE="$HOME/.config/localai/studio.key"
   # shellcheck source=/dev/null
   [ -r "$LOCALAI_CONF" ] && . "$LOCALAI_CONF"
   return 0

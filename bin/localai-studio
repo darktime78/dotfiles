@@ -1,0 +1,292 @@
+#!/usr/bin/env python3
+"""localai-studio — one endpoint for OpenCode and claude-local: the Mac Studio when it answers,
+the local llama.cpp router when it doesn't.
+
+    OpenCode / claude-local -> 127.0.0.1:STUDIO_PORT -> Mac Studio router (LiteLLM)  if it is up
+                                                     -> 127.0.0.1:ROUTER_PORT       otherwise
+
+On the way to the Mac Studio the local model names are renamed (STUDIO_MAP, e.g.
+qwen-agent=coder) and the device key from STUDIO_KEY_FILE is put in place of whatever key the
+client sent. Requests to the local router are passed through unchanged.
+
+STUDIO_MODE: auto (default: Mac Studio, local when it doesn't answer), studio (Mac Studio only,
+errors when it is away), local (never the Mac Studio).
+
+Settings: the STUDIO_* lines of ~/.config/localai/localai.conf (`localai studio` writes them).
+Python standard library only.
+"""
+import http.client
+import json
+import os
+import re
+import shlex
+import socket
+import sys
+import threading
+import time
+import urllib.parse
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+CONF = os.environ.get("LOCALAI_CONF", os.path.expanduser("~/.config/localai/localai.conf"))
+
+DEFAULTS = {
+    "ROUTER_PORT": "8080",
+    "STUDIO_ENABLED": "0",
+    "STUDIO_URL": "",
+    "STUDIO_PORT": "8090",
+    "STUDIO_MODE": "auto",
+    "STUDIO_MAP": "qwen-agent=coder qwen-chat=assistant qwen-code=coder",
+    "STUDIO_KEY_FILE": os.path.expanduser("~/.config/localai/studio.key"),
+    "STUDIO_CHECK_SECONDS": "15",
+    # Mac Studio aliases a client may ask for directly (Neovim's <leader>am lists them): what
+    # the local router answers instead while the Mac is away. The reverse of STUDIO_MAP is added.
+    "STUDIO_FALLBACK_MAP": "home=qwen-chat gemma=qwen-chat",
+}
+
+
+def load_conf(path):
+    """KEY=value lines of a bash config; $HOME / ~ / ${HOME} expanded, the rest taken literally."""
+    conf = dict(DEFAULTS)
+    try:
+        lines = open(path, encoding="utf-8").read().splitlines()
+    except OSError:
+        return conf
+    for line in lines:
+        m = re.match(r"^\s*([A-Z_][A-Z0-9_]*)=(.*)$", line)
+        if not m:
+            continue
+        key, raw = m.group(1), m.group(2)
+        try:
+            parts = shlex.split(raw, comments=True)
+        except ValueError:
+            continue
+        val = parts[0] if parts else ""
+        val = val.replace("${HOME}", os.path.expanduser("~")).replace("$HOME", os.path.expanduser("~"))
+        conf[key] = os.path.expanduser(val)
+    for key in DEFAULTS:  # the environment wins (tests, one-off runs)
+        if key in os.environ:
+            conf[key] = os.environ[key]
+    return conf
+
+
+C = load_conf(CONF)
+LOCAL = ("127.0.0.1", int(C["ROUTER_PORT"]))
+MODE = C["STUDIO_MODE"] if C["STUDIO_MODE"] in ("auto", "studio", "local") else "auto"
+CHECK = max(3, int(C["STUDIO_CHECK_SECONDS"] or 15))
+MAP = dict(p.split("=", 1) for p in C["STUDIO_MAP"].split() if "=" in p)
+BACK = {}
+for _local, _mac in MAP.items():  # coder -> qwen-agent (the first local name wins)
+    BACK.setdefault(_mac, _local)
+BACK.update(dict(p.split("=", 1) for p in C["STUDIO_FALLBACK_MAP"].split() if "=" in p))
+_u = urllib.parse.urlsplit(C["STUDIO_URL"].rstrip("/")) if C["STUDIO_URL"] else None
+STUDIO = None
+if _u and _u.hostname:
+    STUDIO = (_u.scheme or "http", _u.hostname, _u.port or (443 if _u.scheme == "https" else 4000),
+              (_u.path or "").rstrip("/"))
+if not STUDIO or C["STUDIO_ENABLED"] != "1":  # `localai studio off`: a plain pass-through
+    MODE = "local"
+
+
+def studio_key():
+    try:
+        return open(C["STUDIO_KEY_FILE"], encoding="utf-8").read().strip()
+    except OSError:
+        return ""
+
+
+def log(msg):
+    print(msg, file=sys.stderr, flush=True)
+
+
+class Health:
+    """Is the Mac Studio up? Checked at most every CHECK seconds; a failed request marks it down."""
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.up = False
+        self.checked = 0.0
+
+    def conn(self, timeout):
+        scheme, host, port, _ = STUDIO
+        cls = http.client.HTTPSConnection if scheme == "https" else http.client.HTTPConnection
+        return cls(host, port, timeout=timeout)
+
+    def check(self):
+        ok = False
+        try:
+            c = self.conn(2)
+            c.request("GET", STUDIO[3] + "/health/liveliness")
+            ok = c.getresponse().status == 200
+            c.close()
+        except (OSError, http.client.HTTPException):
+            ok = False
+        return ok
+
+    def is_up(self):
+        if MODE == "local":
+            return False
+        with self.lock:
+            if time.monotonic() - self.checked >= CHECK:
+                was, self.up = self.up, self.check()
+                self.checked = time.monotonic()
+                if was != self.up:
+                    log("Mac Studio %s" % ("up: requests go there" if self.up else "away: using the local router"))
+            return self.up or MODE == "studio"
+
+    def mark_down(self):
+        with self.lock:
+            if self.up:
+                log("Mac Studio stopped answering: using the local router")
+            self.up = False
+            self.checked = time.monotonic()
+
+
+class StudioFailed(Exception):
+    """The Mac's router answered 5xx before any byte was sent on: e.g. its engine is stopped."""
+
+
+H = Health()
+HOP = {"connection", "keep-alive", "proxy-connection", "transfer-encoding", "te", "trailer", "upgrade",
+       "host", "content-length"}
+AUTH = {"authorization", "x-api-key"}
+
+
+class Proxy(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.0"  # the body ends when the connection closes: streaming stays simple
+
+    def log_message(self, fmt, *args):  # quiet: one line per request is noise in the journal
+        pass
+
+    def do_GET(self):
+        if self.path.rstrip("/") == "/localai-studio":
+            body = json.dumps({
+                "mode": MODE, "studio": C["STUDIO_URL"] or None,
+                "studio_up": H.is_up() if MODE != "local" else False,
+                "local": "http://127.0.0.1:%d" % LOCAL[1], "map": MAP, "fallback": BACK,
+            }).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        self.forward()
+
+    do_POST = do_PUT = do_DELETE = do_GET
+
+    def forward(self):
+        n = int(self.headers.get("Content-Length") or 0)
+        body = self.rfile.read(n) if n else b""
+        if H.is_up():
+            sent = self.send_to_studio(body)
+            if sent:
+                return
+            if MODE == "studio":
+                self.send_error(502, "Mac Studio is not answering (STUDIO_MODE=studio)")
+                return
+        self.send_upstream(LOCAL[0], LOCAL[1], "http", self.path, self.to_local(body), dict(self.headers), label="local")
+
+    def to_local(self, body):
+        """A Mac Studio alias (coder, assistant …) becomes the local model that stands in for it."""
+        if not body:
+            return body
+        try:
+            data = json.loads(body)
+        except ValueError:
+            return body
+        if isinstance(data, dict) and data.get("model") in BACK:
+            data["model"] = BACK[data["model"]]
+            return json.dumps(data).encode()
+        return body
+
+    def send_to_studio(self, body):
+        """True when the Mac Studio took the request (whatever it answered)."""
+        new = body
+        if body and "json" in (self.headers.get("Content-Type") or "json"):
+            try:
+                data = json.loads(body)
+                if isinstance(data, dict) and data.get("model") in MAP:
+                    data["model"] = MAP[data["model"]]
+                    new = json.dumps(data).encode()
+            except ValueError:
+                pass
+        headers = {k: v for k, v in self.headers.items() if k.lower() not in AUTH}
+        key = studio_key()
+        if key:
+            headers["Authorization"] = "Bearer " + key
+            if self.path.startswith("/v1/messages"):
+                headers["x-api-key"] = key
+        scheme, host, port, prefix = STUDIO
+        path = self.path
+        if prefix and not path.startswith(prefix):
+            path = prefix + path
+        try:
+            return self.send_upstream(host, port, scheme, path, new, headers, raise_connect=True, label="studio")
+        except (OSError, http.client.HTTPException, StudioFailed) as e:
+            log("Mac Studio request failed (%s)%s" % (str(e) or e.__class__.__name__,
+                "" if MODE == "studio" else ": using the local router"))
+            H.mark_down()
+            return False
+
+    def send_upstream(self, host, port, scheme, path, body, headers, raise_connect=False, label=""):
+        cls = http.client.HTTPSConnection if scheme == "https" else http.client.HTTPConnection
+        # long timeout: a local model can take minutes before the first token
+        conn = cls(host, port, timeout=1800)
+        out = {k: v for k, v in headers.items() if k.lower() not in HOP}
+        out["Content-Length"] = str(len(body))
+        try:
+            conn.request(self.command, path, body=body or None, headers=out)
+            resp = conn.getresponse()
+        except (OSError, http.client.HTTPException):
+            conn.close()
+            if raise_connect:
+                raise
+            self.send_error(502, "local router on port %d is not answering (localai start)" % port)
+            return True
+        if label == "studio" and resp.status >= 500 and MODE == "auto":
+            resp.read()
+            conn.close()
+            raise StudioFailed("HTTP %d from the Mac" % resp.status)
+        self.send_response(resp.status, resp.reason)
+        for k, v in resp.getheaders():
+            if k.lower() not in HOP:
+                self.send_header(k, v)
+        if label:
+            self.send_header("X-LocalAI-Upstream", label)  # `localai studio test` shows it
+        self.send_header("Connection", "close")
+        self.end_headers()
+        try:
+            while True:
+                chunk = resp.read1(65536)
+                if not chunk:
+                    break
+                self.wfile.write(chunk)
+                self.wfile.flush()
+        except (BrokenPipeError, ConnectionResetError, socket.timeout):
+            pass
+        finally:
+            conn.close()
+        return True
+
+
+class Server(ThreadingHTTPServer):
+    daemon_threads = True
+
+    def handle_error(self, request, client_address):  # a client hanging up is not worth a traceback
+        exc = sys.exc_info()[1]
+        if not isinstance(exc, (ConnectionResetError, BrokenPipeError, socket.timeout)):
+            super().handle_error(request, client_address)
+
+
+def main():
+    port = int(C["STUDIO_PORT"])
+    srv = Server(("127.0.0.1", port), Proxy)
+    where = C["STUDIO_URL"] or "(no STUDIO_URL: local only)"
+    log("localai-studio on 127.0.0.1:%d  mode %s  studio %s  local 127.0.0.1:%d" % (port, MODE, where, LOCAL[1]))
+    try:
+        srv.serve_forever()
+    except KeyboardInterrupt:
+        pass
+
+
+if __name__ == "__main__":
+    main()

@@ -184,7 +184,7 @@ backup() {
 
 run mkdir -p "$HOME/.local/bin" "$HOME/.config/localai" "$HOME/.config/systemd/user" \
   "$HOME/.config/opencode/commands" "$HOME/.local/share/localai/models"
-for f in localai localai-fim localai-router localai-sock localai-ctl localai-lib.sh localai-models cpp-report dupes-report claude-local; do
+for f in localai localai-fim localai-router localai-sock localai-ctl localai-studio localai-lib.sh localai-models cpp-report dupes-report claude-local; do
   put 755 "$here/bin/$f" "$HOME/.local/bin/$f"
 done
 # user config: keep existing edits; the template is always refreshed
@@ -231,6 +231,10 @@ put 644 "$here/opencode/opencode.jsonc" "$oc"
 for f in "$here"/opencode/commands/*.md; do
   put 644 "$f" "$HOME/.config/opencode/commands/$(basename "$f")"
 done
+# the fresh opencode.jsonc points at the local router; with the Mac Studio on, point it back
+if [ "$DRY" = 0 ] && grep -q '^STUDIO_ENABLED="\{0,1\}1' "$HOME/.config/localai/localai.conf" 2>/dev/null; then
+  "$HOME/.local/bin/localai" studio sync || warn "could not point OpenCode at localai-studio: localai studio on"
+fi
 run install -m 755 "$here/uninstall.sh" "$STATE/uninstall.sh"
 
 # manifest: "<sha256>  <path>" of everything placed; entries from earlier runs are kept
@@ -297,6 +301,7 @@ cat <<EOF
   localai bench         CPU vs iGPU vs MX350 speed for the agent model
   localai chat          browser chat  (http://127.0.0.1:8080)
   opencode              agent in a terminal; in Neovim: <leader>ot
+  localai studio setup http://MAC-IP:4000   agents on the Mac Studio, this laptop when it is away
   claude-local          Claude Code on the local model in a container with no network
   (nvim-cpp container)  localai works inside it too, through localai-ctl.service
   localai uninstall     remove all of this again (asks before deleting models or your edits)

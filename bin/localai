@@ -29,6 +29,11 @@
 #                                 sampling per model: shown, or set (auto = by model family,
 #                                 profiles in ~/.config/localai/sampling.conf)
 #   localai model info MODEL      what a GGUF file can do (autocomplete, tools, context, size)
+#   localai studio                Mac Studio: status (who answers OpenCode and claude-local now)
+#   localai studio setup URL [KEY] use the Mac Studio's models, the local ones when it is away
+#   localai studio on|off         switch it on / back to this laptop only
+#   localai studio mode auto|studio|local   auto: Mac first, local when away (default)
+#   localai studio test           one short request through it, says who answered
 #   localai chat                  open the browser chat UI
 #   localai uninstall [--purge|--yes|--dry-run|--packages]   remove everything install.sh set up
 set -euo pipefail
@@ -41,6 +46,7 @@ FIM=localai-fim.service
 ROUTER=localai-router.service
 SOCK=localai-sock.service
 CTL=localai-ctl.service
+STUDIO=localai-studio.service
 sc() { systemctl --user "$@"; }
 
 state() { sc is-active "$1" 2>/dev/null || true; }
@@ -74,6 +80,9 @@ cmd_status() {
   local ctl_h="-"
   [ -S "$CTL_SOCKET" ] && ctl_h="$CTL_SOCKET"
   printf '%-22s %-9s %s\n' "${CTL%.service}" "$(state "$CTL")" "$ctl_h"
+  if [ "$STUDIO_ENABLED" = 1 ]; then
+    printf '%-22s %-9s %s\n' "${STUDIO%.service}" "$(state "$STUDIO")" "$(studio_where)"
+  fi
   if health "$ROUTER_PORT"; then
     echo
     cmd_models || true
@@ -586,6 +595,127 @@ model_sampling() {
   restart_for agent
 }
 
+# ---------------------------------------------------------------------------- Mac Studio
+studio_status_json() { curl -fsS --max-time 4 "http://127.0.0.1:$STUDIO_PORT/localai-studio" 2>/dev/null; }
+
+# one line: where OpenCode and claude-local go right now
+studio_where() {
+  local j
+  j="$(studio_status_json)" || { echo "not answering on 127.0.0.1:$STUDIO_PORT"; return; }
+  if [ "$(jq -r .studio_up <<<"$j" 2>/dev/null)" = true ]; then
+    echo "Mac Studio $STUDIO_URL (mode $STUDIO_MODE)"
+  elif [ "$STUDIO_MODE" = studio ]; then
+    echo "Mac Studio away, mode studio: requests fail"
+  else
+    echo "local router (Mac Studio away or mode local)"
+  fi
+}
+
+# OpenCode's local provider: to localai-studio when enabled, straight to the router otherwise
+studio_sync_opencode() {
+  local oc="$HOME/.config/opencode/opencode.jsonc" port="$ROUTER_PORT"
+  [ "$STUDIO_ENABLED" = 1 ] && port="$STUDIO_PORT"
+  [ -w "$oc" ] || { warn "no $oc to update"; return 0; }
+  grep -q '"baseURL": "http://127.0.0.1:[0-9]*/v1"' "$oc" ||
+    { warn "$oc: no local baseURL line found; point providers.local.settings.baseURL to http://127.0.0.1:$port/v1 yourself"; return 0; }
+  sed -i "s|\"baseURL\": \"http://127.0.0.1:[0-9]*/v1\"|\"baseURL\": \"http://127.0.0.1:$port/v1\"|" "$oc"
+  dim "OpenCode -> http://127.0.0.1:$port/v1 (restart OpenCode sessions that are open)"
+}
+
+studio_apply() {
+  studio_sync_opencode
+  # the service keeps running when switched off (then it only passes requests to the router):
+  # a config written while it was on (Neovim's <leader>am, a running OpenCode) still works
+  sc enable --now "$STUDIO" >/dev/null 2>&1 || sc start "$STUDIO"
+  sc restart "$STUDIO"
+  # the claude-local socket follows (to the router, or to localai-studio)
+  if [ "$(state "$SOCK")" = active ]; then sc restart "$SOCK"; fi
+}
+
+studio_check_mac() { # studio_check_mac URL KEY -> prints what it found, 0 when the key works
+  local url="${1%/}" key="$2" code
+  if ! curl -fsS --max-time 4 "$url/health/liveliness" >/dev/null 2>&1; then
+    warn "the Mac Studio does not answer at $url (same network? its firewall lets this laptop in?)"
+    return 1
+  fi
+  code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 6 -H "Authorization: Bearer $key" "$url/v1/models")"
+  case "$code" in
+    200) info "Mac Studio answers and accepts the key"; return 0 ;;
+    401 | 403) warn "the Mac Studio refused the key (HTTP $code): make one with ./install.sh key laptop-arch"; return 1 ;;
+    *) warn "the Mac Studio answered HTTP $code on /v1/models"; return 1 ;;
+  esac
+}
+
+cmd_studio() {
+  local sub="${1:-status}"
+  shift || true
+  need jq
+  case "$sub" in
+    status)
+      if [ "$STUDIO_ENABLED" != 1 ]; then
+        info "Mac Studio: off (OpenCode and claude-local use this laptop's router)"
+        dim "switch on: localai studio setup http://MAC-IP:4000 sk-…"
+        return 0
+      fi
+      printf '%-14s %s\n' "Mac Studio" "${STUDIO_URL:-?}" "mode" "$STUDIO_MODE" "service" "$(state "$STUDIO")" \
+        "answering" "$(studio_where)" "names" "$STUDIO_MAP"
+      ;;
+    setup)
+      local url="${1:-}" key="${2:-}"
+      [[ "$url" =~ ^https?://[A-Za-z0-9._:-]+(:[0-9]+)?/?$ ]] ||
+        die "usage: localai studio setup http://MAC-IP:4000 [KEY]   (the Mac's router, without /v1)"
+      url="${url%/}"
+      if [ -z "$key" ]; then
+        if [ -t 0 ]; then read -rsp "device key from the Mac (./install.sh key laptop-arch): " key && echo >&2
+        else read -r key; fi
+      fi
+      [[ "$key" =~ ^sk-[A-Za-z0-9_-]{8,}$ ]] || die "that doesn't look like a key from the Mac (sk-…)"
+      install -d -m 700 "$(dirname "$STUDIO_KEY_FILE")"
+      (umask 077 && printf '%s\n' "$key" >"$STUDIO_KEY_FILE")
+      chmod 600 "$STUDIO_KEY_FILE"
+      studio_check_mac "$url" "$key" || warn "saved anyway; until the Mac answers, the local router is used"
+      set_conf STUDIO_URL "$url"
+      set_conf STUDIO_ENABLED 1
+      STUDIO_URL="$url" STUDIO_ENABLED=1
+      studio_apply
+      info "OpenCode and claude-local: Mac Studio first, this laptop when it is away. Autocomplete stays on the MX350."
+      ;;
+    on | off)
+      if [ "$sub" = on ]; then
+        [ -n "$STUDIO_URL" ] && [ -s "$STUDIO_KEY_FILE" ] || die "first: localai studio setup http://MAC-IP:4000"
+        STUDIO_ENABLED=1
+      else
+        STUDIO_ENABLED=0
+      fi
+      set_conf STUDIO_ENABLED "$STUDIO_ENABLED"
+      studio_apply
+      info "Mac Studio $sub"
+      ;;
+    mode)
+      local m="${1:-}"
+      [[ "$m" =~ ^(auto|studio|local)$ ]] || die "usage: localai studio mode auto|studio|local"
+      set_conf STUDIO_MODE "$m"
+      [ "$(state "$STUDIO")" = active ] && sc restart "$STUDIO"
+      info "mode $m"
+      ;;
+    test)
+      [ "$STUDIO_ENABLED" = 1 ] || die "Mac Studio is off: localai studio setup …"
+      local hdr out
+      hdr="$(mktemp)"
+      out="$(curl -sS --max-time 300 -D "$hdr" "http://127.0.0.1:$STUDIO_PORT/v1/chat/completions" \
+        -H 'Content-Type: application/json' \
+        -d '{"model":"qwen-agent","max_tokens":16,"messages":[{"role":"user","content":"Reply with the single word: pong"}]}')" ||
+        { rm -f "$hdr"; die "no answer from localai-studio on port $STUDIO_PORT (systemctl --user status $STUDIO)"; }
+      local who
+      who="$(sed -n 's/^[Xx]-[Ll]ocal[Aa][Ii]-[Uu]pstream: *\([a-z]*\).*/\1/p' "$hdr" | head -n1)"
+      rm -f "$hdr"
+      info "answered by: ${who:-?} — $(jq -r '.choices[0].message.content // .error.message // .' <<<"$out" 2>/dev/null | head -c 120)"
+      ;;
+    sync) studio_sync_opencode ;; # used by install.sh after it rewrote opencode.jsonc
+    *) die "usage: localai studio [status|setup URL [KEY]|on|off|mode auto|studio|local|test]" ;;
+  esac
+}
+
 model_list() {
   local role var prefix val path ok
   printf '%-8s %-44s %s\n' role model "used by"
@@ -811,9 +941,9 @@ cmd_model() {
 
 case "${1:-status}" in
   start) cmd_start "${2:-dev}" ;;
-  stop) sc stop "$SOCK" "$FIM" "$ROUTER" && info "stopped" ;;
+  stop) sc stop "$SOCK" "$STUDIO" "$FIM" "$ROUTER" 2>/dev/null; info "stopped" ;;
   restart)
-    for s in "$ROUTER" "$FIM" "$SOCK"; do
+    for s in "$ROUTER" "$FIM" "$STUDIO" "$SOCK"; do
       if [ "$(state "$s")" = active ] || sc is-enabled --quiet "$s" 2>/dev/null; then sc restart "$s"; fi
     done
     info "restarted"
@@ -839,6 +969,7 @@ case "${1:-status}" in
     [ -f "$u" ] || die "no $u (installed by an older install.sh): run uninstall.sh from the zip"
     exec bash "$u" "$@"
     ;;
+  studio) shift; cmd_studio "$@" ;;
   chat) xdg-open "http://127.0.0.1:$ROUTER_PORT" >/dev/null 2>&1 & ;;
   -h | --help | help) sed -n '2,/^set -euo/p' "$0" | sed '$d' | sed 's/^# \{0,1\}//' ;;
   *) die "unknown command '$1' (localai help)" ;;

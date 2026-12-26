@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # Unix-socket bridge to the router for the offline Claude Code container.
 # The container runs with --network none; this socket (mode 600, owned by you) is its only
-# way out, and it leads only to 127.0.0.1:$ROUTER_PORT on this machine.
+# way out, and it leads only to 127.0.0.1:$ROUTER_PORT on this machine — or, with the Mac Studio
+# enabled (localai studio), to localai-studio on 127.0.0.1:$STUDIO_PORT, which goes on to the
+# Mac Studio's router only. The container itself still has no network.
 set -euo pipefail
 here="$(dirname "$(readlink -f "$0")")"
 # shellcheck source=localai-lib.sh
@@ -12,5 +14,7 @@ need socat socat
 dir="$(dirname "$LLM_SOCKET")"
 mkdir -p "$dir"
 chmod 700 "$dir"
-info "bridge: $LLM_SOCKET -> 127.0.0.1:$ROUTER_PORT"
-exec socat "UNIX-LISTEN:$LLM_SOCKET,fork,mode=600,unlink-early,unlink-close" "TCP:127.0.0.1:$ROUTER_PORT"
+target="$ROUTER_PORT"
+[ "${STUDIO_ENABLED:-0}" = 1 ] && target="$STUDIO_PORT"
+info "bridge: $LLM_SOCKET -> 127.0.0.1:$target"
+exec socat "UNIX-LISTEN:$LLM_SOCKET,fork,mode=600,unlink-early,unlink-close" "TCP:127.0.0.1:$target"
