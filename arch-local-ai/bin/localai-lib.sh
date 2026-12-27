@@ -148,7 +148,12 @@ sed_esc() { printf '%s' "$1" | sed -e 's/[\\|&]/\\&/g'; }
 
 # set_conf KEY VALUE: rewrite KEY="..." in the user config (appended when it isn't there)
 set_conf() {
-  [ -w "$LOCALAI_CONF" ] || return 0
+  # no settings file yet: start one (everything not in it keeps its default)
+  if [ ! -e "$LOCALAI_CONF" ]; then
+    [ ! -L "$LOCALAI_CONF" ] || rm -f "$LOCALAI_CONF" # a link to nowhere
+    mkdir -p "$(dirname "$LOCALAI_CONF")" && : >"$LOCALAI_CONF"
+  fi
+  [ -w "$LOCALAI_CONF" ] || die "cannot save $1: no write access to $LOCALAI_CONF (sudo chown $(id -un) $LOCALAI_CONF)"
   if grep -q "^$1=" "$LOCALAI_CONF"; then
     sed -i "s|^$1=.*|$1=\"$(sed_esc "$2")\"|" "$LOCALAI_CONF"
   else
