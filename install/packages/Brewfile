@@ -1,6 +1,6 @@
 # macOS: the base, always installed (shell, editors, git; the profile "terminal" is only this).
 # The rest is chosen in install.sh's menu (or --with / --without), one file per part:
-#   Brewfile.desktop  desktop: AeroSpace, SketchyBar, borders, Ghostty, Nerd Font, Zed
+#   Brewfile.desktop  desktop: AeroSpace, SketchyBar, borders, Ghostty, Zed
 #   Brewfile.dev      development: C/C++, LLVM, Python, lazygit, gh, OpenCode
 #   Brewfile.apps     apps, each on its own (app:NAME)
 # By hand: brew bundle --file install/packages/Brewfile (and the others the same way)
@@ -20,5 +20,8 @@ brew "fzf"
 brew "htop"
 brew "wget"
 brew "clang-format"
+# Hack Nerd Font: the terminals, tmux's powerline arrows and Neovim's icons need it in every
+# profile (also "terminal"), SketchyBar its Propo variant. install.sh checks its files.
+cask "font-hack-nerd-font"
 # YubiKey (yubikey-setup-mac, yubikey/README.md)
 brew "ykman"

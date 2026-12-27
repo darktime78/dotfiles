@@ -12,7 +12,7 @@
 #
 # macOS: a menu picks the parts (the first time, or with --select; remembered in
 # ~/.config/dotfiles/macos):
-#   desktop    AeroSpace, SketchyBar, borders, Ghostty, Nerd Font, Zed
+#   desktop    AeroSpace, SketchyBar, borders, Ghostty, Zed
 #   dev        C/C++ (cmake, ninja, ccache, googletest, gcovr), LLVM, Python, lazygit, gh, OpenCode
 #   defaults   macOS settings: keyboard, Finder, Dock, screenshots, trackpad (macos-defaults)
 #   ai         Intel only: local models like on the Arch laptop (arch-local-ai, ~9 GB)
@@ -27,6 +27,7 @@
 #   --yes                    no questions (git name/email stay a template)
 #   --dry-run                show what would be done, change nothing
 #   --unlink                 remove every link into this folder (backups stay)
+#   --fonts                  only install / check Hack Nerd Font (squares instead of icons)
 #
 # Config files are linked one by one (~/.config/sway/config -> this folder), never
 # whole folders, so programs that write into ~/.config never write into git.
@@ -45,7 +46,7 @@ OLD_NAMES="My_linux_settings" # earlier names of this repo (any upper / lower ca
 # earlier places of this repo: where install.sh ran last time, and the usual ones
 PREV_REPOS="$(cat "$STATE/repo" 2>/dev/null) $HOME/dotfiles $HOME/.dotfiles"
 BACKUP=$STATE/backup-$(date +%Y%m%d-%H%M%S)
-OS="" PROFILE="" LINKS_ONLY=0 YES=0 DRY=0 UNLINK=0 WITH="" WITHOUT="" SELECT=0
+OS="" PROFILE="" LINKS_ONLY=0 YES=0 DRY=0 UNLINK=0 WITH="" WITHOUT="" SELECT=0 FONTS_ONLY=0
 
 c_b=$'\e[1;34m' c_y=$'\e[1;33m' c_r=$'\e[1;31m' c_g=$'\e[1;32m' c_0=$'\e[0m'
 step() { printf '\n%s==> %s%s\n' "$c_b" "$*" "$c_0"; }
@@ -70,6 +71,7 @@ while (($#)); do
 	--yes | -y) YES=1 ;;
 	--dry-run | -n) DRY=1 ;;
 	--unlink) UNLINK=1 ;;
+	--fonts) FONTS_ONLY=1 ;;
 	-h | --help) usage ;;
 	*) echo "unknown option: $1" >&2; usage 2 ;;
 	esac
@@ -125,7 +127,7 @@ part_ok() {
 }
 part_what() {
 	case $1 in
-	desktop) echo "AeroSpace, SketchyBar, borders, Ghostty, Nerd Font, Zed" ;;
+	desktop) echo "AeroSpace, SketchyBar, borders, Ghostty, Zed" ;;
 	dev) echo "C/C++, LLVM (libFuzzer), Python, lazygit, gh, git-lfs, OpenCode" ;;
 	ai) echo "local models: Qwen for agents, chat, autocomplete (~9 GB), Mac Studio when it is on" ;;
 	defaults) echo "macOS settings: keyboard, Finder, Dock, screenshots, trackpad (undo: macos-defaults restore)" ;;
@@ -172,11 +174,11 @@ if [[ $OS == macos ]]; then
 	fi
 	for p in ${WITH//,/ }; do part_ok "$p" || die "--with $p: desktop, dev, defaults, ai (Intel) or app:NAME ($(app_names | tr '\n' ' '))"; add_part "$p"; done
 	for p in ${WITHOUT//,/ }; do part_ok "$p" || die "--without $p: desktop, dev, defaults, ai (Intel) or app:NAME"; del_part "$p"; done
-	if ((SELECT)) || { ((!saved)) && [[ -z $WITH$WITHOUT ]]; }; then
+	if ((!FONTS_ONLY)) && { ((SELECT)) || { ((!saved)) && [[ -z $WITH$WITHOUT ]]; }; }; then
 		if ((!YES)) && [[ -t 0 ]]; then choose_parts; fi
 	fi
 	# remembered, except from the git hook's quiet --links-only run (that is no choice)
-	if ((!DRY)) && ((!UNLINK)) && { ((!LINKS_ONLY)) || ((saved || SELECT)) || [[ -n $WITH$WITHOUT ]]; }; then
+	if ((!DRY)) && ((!UNLINK)) && ((!FONTS_ONLY)) && { ((!LINKS_ONLY)) || ((saved || SELECT)) || [[ -n $WITH$WITHOUT ]]; }; then
 		mkdir -p "${MAC_CONF%/*}"
 		printf 'profile=%s\nparts=%s\n' "$PROFILE" "$PARTS" >"$MAC_CONF"
 	fi
@@ -419,7 +421,8 @@ ZED_AUTO_UPDATE=false
 # Hack Nerd Font from the nerd-fonts releases (Ubuntu has no package for it)
 fonts_download() {
 	local dir=$HOME/.local/share/fonts/HackNerdFont tmp
-	if fc-list 2>/dev/null | grep -q 'Hack Nerd Font'; then return 0; fi
+	# Propo is in nerd-fonts 3 only (waybar's icons); an older copy gets replaced
+	if fc-list 2>/dev/null | grep -q 'Hack Nerd Font Propo'; then return 0; fi
 	info "Hack Nerd Font -> $dir"
 	((DRY)) && return 0
 	tmp=$(mktemp -d)
@@ -483,7 +486,7 @@ mac_app() {
 }
 
 packages_macports() {
-	local d=$REPO/install/packages list p tmp
+	local d=$REPO/install/packages list p
 	macports_bootstrap
 	info "parts: ${PARTS:-base only} (change: ./install.sh --select)"
 	run sudo port selfupdate || warn "port selfupdate failed"
@@ -498,20 +501,60 @@ packages_macports() {
 	if has_part desktop; then
 		mac_app AeroSpace.app "https://github.com/nikitabobko/AeroSpace/releases/download/$AEROSPACE_VERSION/AeroSpace-$AEROSPACE_VERSION.zip"
 		mac_app Ghostty.app "https://release.files.ghostty.org/$GHOSTTY_VERSION/Ghostty.dmg"
-		if ! ls "$HOME"/Library/Fonts/HackNerdFont* >/dev/null 2>&1; then
-			info "Hack Nerd Font -> ~/Library/Fonts"
-			if ((!DRY)); then
-				tmp=$(mktemp -d "${TMPDIR:-/tmp}/font.XXXXXX")
-				mkdir -p "$HOME/Library/Fonts"
-				{ curl -fsSL -o "$tmp/Hack.tar.xz" https://github.com/ryanoasis/nerd-fonts/releases/latest/download/Hack.tar.xz &&
-					tar -xJf "$tmp/Hack.tar.xz" -C "$tmp" && cp "$tmp"/*.ttf "$HOME/Library/Fonts/"; } || warn "Hack Nerd Font: download failed"
-				rm -rf "$tmp"
-			fi
-		fi
 	fi
 	for p in $PARTS; do
 		[[ $p == app:* ]] && warn "$p: on an Intel Mac download it from its maker: $(app_what "${p#app:}")"
 	done
+	return 0
+}
+
+# Hack Nerd Font on macOS, every profile and part: Ghostty / Alacritty, tmux's powerline
+# arrows, Neovim's icons, SketchyBar (Propo), Zed (Mono). Apple silicon: Homebrew's cask
+# (in the base Brewfile); Intel, or when that did not work: the nerd-fonts release into
+# ~/Library/Fonts. Checked by its files afterwards either way.
+MAC_FONTS="HackNerdFont-Regular HackNerdFont-Bold HackNerdFontMono-Regular HackNerdFontPropo-Regular"
+mac_fonts_missing() { # prints the missing font files
+	local f d ok
+	for f in $MAC_FONTS; do
+		ok=0
+		for d in "$HOME/Library/Fonts" /Library/Fonts; do
+			[[ -f $d/$f.ttf ]] && { ok=1; break; }
+		done
+		((ok)) || printf '%s ' "$f"
+	done
+}
+fonts_macos() {
+	local miss tmp cask=font-hack-nerd-font
+	miss=$(mac_fonts_missing)
+	if [[ -z $miss ]]; then info "Hack Nerd Font: installed"; return 0; fi
+	info "Hack Nerd Font: missing ${miss% }"
+	if ((DRY)); then printf '    [dry-run] install Hack Nerd Font into ~/Library/Fonts\n'; return 0; fi
+	if [[ $MAC_ARCH != x86_64 ]] && have brew; then
+		if brew list --cask "$cask" >/dev/null 2>&1; then
+			# installed but files missing: an old version (no Propo) or deleted files
+			brew upgrade --cask "$cask" >/dev/null 2>&1
+			[[ -n $(mac_fonts_missing) ]] && brew reinstall --cask "$cask"
+		else
+			brew install --cask "$cask"
+		fi
+	fi
+	if [[ -n $(mac_fonts_missing) ]]; then
+		info "Hack Nerd Font: nerd-fonts release -> ~/Library/Fonts"
+		tmp=$(mktemp -d "${TMPDIR:-/tmp}/font.XXXXXX")
+		if curl -fsSL -o "$tmp/Hack.tar.xz" https://github.com/ryanoasis/nerd-fonts/releases/latest/download/Hack.tar.xz &&
+			mkdir -p "$tmp/x" "$HOME/Library/Fonts" && tar -xJf "$tmp/Hack.tar.xz" -C "$tmp/x"; then
+			find "$tmp/x" -name 'HackNerdFont*.ttf' -exec cp -f {} "$HOME/Library/Fonts/" \;
+		fi
+		rm -rf "$tmp"
+	fi
+	miss=$(mac_fonts_missing)
+	if [[ -n $miss ]]; then
+		warn "Hack Nerd Font still missing: ${miss% } (https://www.nerdfonts.com/font-downloads)"
+		return 1
+	fi
+	info "Hack Nerd Font: installed. Quit and reopen the terminal (Cmd+Q)"
+	info "Terminal.app / iTerm2: Settings > Profiles > Text > Font: Hack Nerd Font Mono"
+	if pgrep -x sketchybar >/dev/null 2>&1; then sketchybar --reload >/dev/null 2>&1; fi
 	return 0
 }
 
@@ -740,6 +783,25 @@ macos_extras() {
 }
 
 # ================================================================ main
+if ((FONTS_ONLY)); then
+	step "Fonts"
+	case $OS in
+	macos)
+		have brew || for b in /opt/homebrew/bin/brew /usr/local/bin/brew; do [[ -x $b ]] && eval "$("$b" shellenv)" && break; done
+		fonts_macos
+		;;
+	arch)
+		if fc-list 2>/dev/null | grep -q 'Hack Nerd Font Propo'; then
+			info "Hack Nerd Font: installed"
+		else
+			run sudo pacman -S --needed --noconfirm ttf-hack ttf-hack-nerd && run fc-cache -f
+		fi
+		;;
+	*) fonts_download ;;
+	esac
+	exit $?
+fi
+
 step "Dotfiles: $REPO"
 info "system $OS, profile $PROFILE$( ((DRY)) && echo ', dry run')$( ((LINKS_ONLY)) && echo ', links only')"
 
@@ -747,6 +809,9 @@ if ((!LINKS_ONLY)); then
 	step "Packages"
 	[[ $OS != macos ]] && ((!DRY)) && { sudo -v || die "needs sudo for the packages (or use --links-only)"; }
 	"packages_$OS"
+	# every profile and part: the font is checked by its files (brew bundle doesn't say
+	# when one cask failed; MacPorts has none)
+	[[ $OS == macos ]] && fonts_macos
 fi
 
 step "Links"

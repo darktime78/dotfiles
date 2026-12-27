@@ -1,3 +1,3 @@
-# Intel Mac, part "desktop". AeroSpace, Ghostty and the Nerd Font come from their makers
-# (install.sh); window borders are left out: not in MacPorts.
+# Intel Mac, part "desktop". AeroSpace and Ghostty come from their makers (install.sh), the
+# Nerd Font in every profile (install.sh fonts_macos); window borders are left out: not in MacPorts.
 sketchybar

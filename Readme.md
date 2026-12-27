@@ -23,13 +23,14 @@ On macOS a menu picks the parts, the first time (again: `--select`; remembered i
 
 | Part | What | macos | mac-studio | terminal |
 |---|---|:-:|:-:|:-:|
-| `desktop` | AeroSpace, SketchyBar, borders, Ghostty, Hack Nerd Font, Zed (`Brewfile.desktop`) | x | x | |
+| `desktop` | AeroSpace, SketchyBar, borders, Ghostty, Zed (`Brewfile.desktop`) | x | x | |
 | `dev` | cmake, ninja, ccache, googletest, gcovr, go, LLVM (libFuzzer, lldb-dap), tree-sitter, Python, lazygit, gh, git-lfs, OpenCode (`Brewfile.dev`) | x | x | |
 | `defaults` | macOS settings: key repeat, no autocorrect, Finder (hidden files, extensions, list view), Dock, screenshots to `~/Pictures/Screenshots`, tap to click; with `desktop` also what AeroSpace wants (menu bar hidden, one Space across displays) | x | x | |
 | `app:NAME` | one app each from `Brewfile.apps`: iterm2, docker-desktop, firefox, google-chrome, visual-studio-code, raycast, keka, stats, telegram | | docker-desktop | |
 
-The base (`Brewfile`: git, neovim, vim, tmux, ripgrep, fd, fzf, jq, htop, clang-format, ykman)
-is always there. Homebrew 6+ installs nothing from a third-party tap it does not trust: install.sh
+The base (`Brewfile`: git, neovim, vim, tmux, ripgrep, fd, fzf, jq, htop, clang-format, ykman,
+Hack Nerd Font) is always there. Icons or powerline arrows as squares: `./install.sh --fonts`
+installs / checks the font (Terminal.app / iTerm2: set Hack Nerd Font Mono in the profile). Homebrew 6+ installs nothing from a third-party tap it does not trust: install.sh
 trusts only the chosen packages from them (AeroSpace, SketchyBar, borders), not whole taps. Without questions: `--yes`, `--with dev,app:iterm2`, `--without desktop`.
 `macos-defaults restore` puts back every setting as it was before the first `macos-defaults apply`
 (`macos-defaults list` shows now / ours). A part left out keeps its apps installed; a left-out
