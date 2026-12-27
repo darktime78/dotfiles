@@ -1,0 +1,13 @@
+# macOS desktop (install.sh component "desktop"; macos/aerospace, macos/sketchybar)
+tap "nikitabobko/tap"
+tap "FelixKratz/formulae"
+
+# tiling WM, bar, window borders
+cask "nikitabobko/tap/aerospace"
+brew "FelixKratz/formulae/sketchybar"
+brew "FelixKratz/formulae/borders"
+
+# terminal (the Alacritty cask is disabled in Homebrew; Ghostty has the same config)
+cask "ghostty"
+cask "font-hack-nerd-font"
+cask "zed"

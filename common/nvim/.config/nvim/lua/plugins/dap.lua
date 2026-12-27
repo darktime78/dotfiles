@@ -1,4 +1,4 @@
--- Debugging with GDB's native DAP (gdb >= 14):
+-- Debugging with GDB's native DAP (gdb >= 14); on macOS the same configurations run lldb-dap:
 --   * breakpoints in the source (F9 / <leader>db, conditional <leader>dB)
 --   * dap-ui: Scopes (Locals + *Registers* from gdb), Call stack, Watches,
 --     Breakpoints, REPL (accepts raw gdb commands), program console, Disassembly
@@ -12,18 +12,61 @@ local function cwd()
   return "${workspaceFolder}"
 end
 
+-- macOS: gdb needs its own signing certificate there, lldb-dap (Xcode's Command Line Tools,
+-- or Homebrew's LLVM) does not. It runs every "gdb" configuration below, so F5, <leader>md,
+-- the arguments file and fuzz findings work the same. vim.g.dap_use_gdb = true: a signed gdb.
+local mac = vim.fn.has("mac") == 1 and not vim.g.dap_use_gdb
+
+local function lldb_dap()
+  local p = vim.fn.exepath("lldb-dap")
+  if p ~= "" then
+    return p
+  end
+  local r = vim.system({ "xcrun", "-f", "lldb-dap" }, { text = true }):wait(3000)
+  p = (r and r.code == 0) and vim.trim(r.stdout or "") or ""
+  if p ~= "" then
+    return p
+  end
+  return vim.uv.fs_stat("/opt/homebrew/opt/llvm/bin/lldb-dap") and "/opt/homebrew/opt/llvm/bin/lldb-dap" or "lldb-dap"
+end
+
+-- gdb's launch / attach fields in lldb-dap's words
+local function gdb_to_lldb(config, on_config)
+  local c = vim.deepcopy(config)
+  if type(c.env) == "table" and not vim.islist(c.env) then
+    local list = {}
+    for k, v in pairs(c.env) do
+      list[#list + 1] = k .. "=" .. tostring(v)
+    end
+    c.env = list
+  end
+  if c.stopAtBeginningOfMainSubprogram then
+    c.initCommands = vim.list_extend(c.initCommands or {}, { "breakpoint set --name main --one-shot true" })
+  end
+  c.stopAtBeginningOfMainSubprogram = nil
+  if c.request == "attach" and type(c.target) == "string" then
+    c.attachCommands = { "gdb-remote " .. c.target } -- gdbserver / debugserver on host:port
+    c.target = nil
+  end
+  on_config(c)
+end
+
 return {
   {
     "mfussenegger/nvim-dap",
     opts = function()
       local dap = require("dap")
 
-      dap.adapters.gdb = {
-        type = "executable",
-        command = "gdb",
-        -- -nh: skip ~/.gdbinit so gdb-dashboard does not write into the DAP stream
-        args = { "--interpreter=dap", "-q", "-nh", "--eval-command", "set print pretty on" },
-      }
+      if mac then
+        dap.adapters.gdb = { type = "executable", command = lldb_dap(), enrich_config = gdb_to_lldb }
+      else
+        dap.adapters.gdb = {
+          type = "executable",
+          command = "gdb",
+          -- -nh: skip ~/.gdbinit so gdb-dashboard does not write into the DAP stream
+          args = { "--interpreter=dap", "-q", "-nh", "--eval-command", "set print pretty on" },
+        }
+      end
 
       local gdb_configs = {
         {
@@ -95,14 +138,14 @@ return {
       { "<F12>", function() require("dap").step_out() end, desc = "Debug: Step out" },
 
       -- raw gdb views, printed into the dap-ui REPL
-      { "<leader>dR", function() require("dap").repl.execute("info registers") end, desc = "GDB: registers" },
+      { "<leader>dR", function() require("dap").repl.execute(mac and "register read" or "info registers") end, desc = "GDB: registers" },
       { "<leader>dS", function() require("dap").repl.execute("bt") end, desc = "GDB: backtrace" },
       {
         "<leader>dM",
         function()
           local addr = vim.fn.input("Examine memory at: ", "$sp")
           if addr ~= "" then
-            require("dap").repl.execute("x/32xb " .. addr)
+            require("dap").repl.execute((mac and "memory read -s1 -fx -c32 " or "x/32xb ") .. addr)
           end
         end,
         desc = "GDB: examine memory",

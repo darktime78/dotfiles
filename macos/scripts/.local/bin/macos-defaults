@@ -1,0 +1,174 @@
+#!/bin/bash
+#
+# macos-defaults: the macOS settings of these dotfiles, with a backup of what was there before
+#
+#   macos-defaults apply [--desktop] [--dry-run]   write them (install.sh, component "defaults")
+#   macos-defaults restore                         put back what was there before the first apply
+#   macos-defaults list [--desktop]                show them: now / ours
+#
+# --desktop: also the ones AeroSpace + SketchyBar want (menu bar hidden, one Space across the
+# displays, Mission Control groups windows by app, Ctrl+Cmd drags a window).
+# The values from before go to ~/.local/state/dotfiles/macos-defaults.tsv, once per setting: a
+# second apply keeps the first backup, so restore always goes back to before the dotfiles.
+# Keyboard repeat and Spaces take effect after logging out and in again.
+# Works with the old bash 3.2 of macOS.
+
+set -uo pipefail
+
+STATE=${XDG_STATE_HOME:-$HOME/.local/state}/dotfiles
+BK=$STATE/macos-defaults.tsv
+DEFAULTS=${MACOS_DEFAULTS_BIN:-defaults} # tests swap it
+SHOTS=$HOME/Pictures/Screenshots
+DRY=0 DESK=0
+
+# group|domain|key|type|value|what     (type: bool int float string)
+settings() {
+	cat <<EOF
+keyboard|NSGlobalDomain|ApplePressAndHoldEnabled|bool|false|holding a key repeats it (Vim), no accent popup
+keyboard|NSGlobalDomain|KeyRepeat|int|2|fast key repeat
+keyboard|NSGlobalDomain|InitialKeyRepeat|int|15|short delay before the repeat
+keyboard|NSGlobalDomain|NSAutomaticSpellingCorrectionEnabled|bool|false|no autocorrect
+keyboard|NSGlobalDomain|NSAutomaticCapitalizationEnabled|bool|false|no automatic capitals
+keyboard|NSGlobalDomain|NSAutomaticQuoteSubstitutionEnabled|bool|false|straight quotes (code)
+keyboard|NSGlobalDomain|NSAutomaticDashSubstitutionEnabled|bool|false|no -- to em dash
+keyboard|NSGlobalDomain|NSAutomaticPeriodSubstitutionEnabled|bool|false|no period on double space
+finder|NSGlobalDomain|AppleShowAllExtensions|bool|true|file extensions everywhere
+finder|com.apple.finder|AppleShowAllFiles|bool|true|hidden files (.zshrc, .config)
+finder|com.apple.finder|ShowPathbar|bool|true|path bar
+finder|com.apple.finder|ShowStatusBar|bool|true|status bar
+finder|com.apple.finder|FXPreferredViewStyle|string|Nlsv|list view
+finder|com.apple.finder|_FXSortFoldersFirst|bool|true|folders first
+finder|com.apple.finder|FXDefaultSearchScope|string|SCcf|search the current folder
+finder|com.apple.finder|FXEnableExtensionChangeWarning|bool|false|no warning when renaming an extension
+finder|com.apple.finder|NewWindowTarget|string|PfHm|new window: home folder
+finder|com.apple.desktopservices|DSDontWriteNetworkStores|bool|true|no .DS_Store on network shares
+finder|com.apple.desktopservices|DSDontWriteUSBStores|bool|true|no .DS_Store on USB drives
+finder|NSGlobalDomain|NSDocumentSaveNewDocumentsToCloud|bool|false|save new documents on the Mac, not iCloud
+dock|com.apple.dock|autohide|bool|true|Dock hides itself
+dock|com.apple.dock|autohide-delay|float|0|and comes back at once
+dock|com.apple.dock|show-recents|bool|false|no recent apps in the Dock
+dock|com.apple.dock|mru-spaces|bool|false|Spaces keep their order
+dock|com.apple.dock|tilesize|int|48|Dock icon size
+screenshots|com.apple.screencapture|location|string|$SHOTS|screenshots to ~/Pictures/Screenshots
+screenshots|com.apple.screencapture|type|string|png|as PNG
+screenshots|com.apple.screencapture|disable-shadow|bool|true|windows without the shadow
+trackpad|com.apple.AppleMultitouchTrackpad|Clicking|bool|true|tap to click
+trackpad|com.apple.driver.AppleBluetoothMultitouch.trackpad|Clicking|bool|true|tap to click (Magic Trackpad)
+trackpad|NSGlobalDomain|com.apple.mouse.tapBehavior|int|1|tap to click (login screen)
+apps|com.apple.TextEdit|RichText|int|0|TextEdit: plain text
+desktop|NSGlobalDomain|_HIHideMenuBar|bool|true|menu bar hidden (SketchyBar takes its place)
+desktop|com.apple.spaces|spans-displays|bool|true|"Displays have separate Spaces" off (AeroSpace)
+desktop|com.apple.dock|expose-group-apps|bool|true|Mission Control groups windows by app (AeroSpace)
+desktop|NSGlobalDomain|NSWindowShouldDragOnGesture|bool|true|Ctrl+Cmd+drag moves a window
+EOF
+}
+
+say() { printf '    %s\n' "$*"; }
+run() { if ((DRY)); then say "[dry-run] $*"; else "$@"; fi; }
+
+# the settings this run uses (without the desktop ones unless --desktop)
+ours() {
+	settings | while IFS='|' read -r group domain key type value what; do
+		[[ $group == desktop ]] && ((!DESK)) && continue
+		printf '%s|%s|%s|%s|%s|%s\n' "$group" "$domain" "$key" "$type" "$value" "$what"
+	done
+}
+
+# "Type is boolean" -> bool ...
+read_type() {
+	local t
+	t=$("$DEFAULTS" read-type "$1" "$2" 2>/dev/null) || return 1
+	case $t in
+	*boolean*) echo bool ;;
+	*integer*) echo int ;;
+	*float*) echo float ;;
+	*string*) echo string ;;
+	*) echo other ;;
+	esac
+}
+
+write() { # domain key type value
+	local v=$4
+	if [[ $3 == bool ]]; then
+		case $v in 1 | true | TRUE | yes | YES) v=true ;; *) v=false ;; esac
+	fi
+	run "$DEFAULTS" write "$1" "$2" "-$3" "$v"
+}
+
+backup_one() { # domain key: once, the first time
+	local t v
+	[[ -f $BK ]] && grep -q "^$1	$2	" "$BK" && return 0
+	if t=$(read_type "$1" "$2"); then
+		v=$("$DEFAULTS" read "$1" "$2" 2>/dev/null)
+	else
+		t=unset v=""
+	fi
+	# arrays and dictionaries are not ours to keep: such a key is left as it is
+	[[ $t == other ]] && return 1
+	((DRY)) && return 0
+	mkdir -p "$STATE"
+	printf '%s\t%s\t%s\t%s\n' "$1" "$2" "$t" "$v" >>"$BK"
+}
+
+restart_apps() {
+	((DRY)) && return 0
+	killall Dock Finder SystemUIServer >/dev/null 2>&1 || true
+}
+
+apply() {
+	local n=0 group domain key type value what
+	[[ $(uname -s) == Darwin ]] || [[ -n ${MACOS_DEFAULTS_BIN:-} ]] || { echo "macOS only" >&2; exit 1; }
+	run mkdir -p "$SHOTS"
+	while IFS='|' read -r group domain key type value what; do
+		if ! backup_one "$domain" "$key"; then
+			say "skipped $domain $key: it holds a list, left as it is"
+			continue
+		fi
+		write "$domain" "$key" "$type" "$value" && n=$((n + 1))
+	done < <(ours)
+	restart_apps
+	if ((DRY)); then say "$n macOS settings would be written"; return 0; fi
+	say "$n macOS settings written (before: ${BK/#$HOME/~}; undo: macos-defaults restore)"
+	say "key repeat and Spaces: after logging out and in again"
+}
+
+restore() {
+	local domain key type value n=0
+	[[ -f $BK ]] || { say "nothing to restore: macos-defaults apply has not run"; return 0; }
+	while IFS=$'\t' read -r domain key type value; do
+		if [[ $type == unset ]]; then
+			"$DEFAULTS" delete "$domain" "$key" >/dev/null 2>&1 || true
+		else
+			write "$domain" "$key" "$type" "$value"
+		fi
+		n=$((n + 1))
+	done <"$BK"
+	mv "$BK" "$BK.restored-$(date +%Y%m%d-%H%M%S)"
+	restart_apps
+	say "$n settings back as they were before the dotfiles"
+}
+
+list() {
+	local group domain key type value what now
+	while IFS='|' read -r group domain key type value what; do
+		now=$("$DEFAULTS" read "$domain" "$key" 2>/dev/null) || now="-"
+		printf '%-12s %-40s now %-6s ours %-6s %s\n' "$group" "$key" "$now" "$value" "$what"
+	done < <(ours)
+}
+
+cmd=${1:-}
+[[ $# -gt 0 ]] && shift
+while (($#)); do
+	case $1 in
+	--desktop) DESK=1 ;;
+	--dry-run | -n) DRY=1 ;;
+	*) echo "unknown option: $1" >&2; exit 2 ;;
+	esac
+	shift
+done
+case $cmd in
+apply) apply ;;
+restore) restore ;;
+list) list ;;
+*) sed -n '3,/^$/p' "$0" | sed 's/^# \{0,1\}//'; [[ -z $cmd ]] && exit 0 || exit 2 ;;
+esac

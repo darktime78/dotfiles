@@ -4,7 +4,7 @@ FIND=0
 IS_OVER=0
 
 while [[ $IS_OVER -ne 1 ]]; do
-	for a in $(ls); do
+	for a in *; do
 		if [[ $a == 'tags' ]]; then
 			FIND=1
 			IS_OVER=1

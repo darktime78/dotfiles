@@ -1,0 +1,11 @@
+# macOS apps: each one is its own choice in install.sh's menu (app:NAME, NAME = the cask).
+# One per line: cask "NAME"  # what it is (the menu shows this)
+cask "iterm2"              # iTerm2: terminal (the dotfiles' terminal config is for Ghostty)
+cask "docker-desktop"      # Docker Desktop: containers (mac-studio-ai-server needs it)
+cask "firefox"             # Firefox
+cask "google-chrome"       # Google Chrome (Claude in Chrome)
+cask "visual-studio-code"  # Visual Studio Code
+cask "raycast"             # Raycast: launcher, clipboard history, snippets
+cask "keka"                # Keka: archives (7z, rar, zip with a password)
+cask "stats"               # Stats: CPU, GPU, memory, network in the menu bar
+cask "telegram"            # Telegram

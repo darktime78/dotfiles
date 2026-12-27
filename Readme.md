@@ -14,13 +14,30 @@ cd ~/.dotfiles
 ./install.sh                     # Linux: sway + waybar   macOS: AeroSpace + SketchyBar
 ./install.sh --profile i3        # Linux: i3 + polybar instead (same look and keys)
 ./install.sh --profile terminal  # only zsh, tmux, vim / nvim, git (servers, WSL)
+./install.sh --profile mac-studio  # macOS on the Mac Studio AI server (mac-studio-ai-server)
 ```
+
+On macOS a menu picks the parts, the first time (again: `--select`; remembered in
+`~/.config/dotfiles/macos`). Numbers switch a part on or off, Enter goes on:
+
+| Part | What | macos | mac-studio | terminal |
+|---|---|:-:|:-:|:-:|
+| `desktop` | AeroSpace, SketchyBar, borders, Ghostty, Hack Nerd Font, Zed (`Brewfile.desktop`) | x | x | |
+| `dev` | cmake, ninja, ccache, googletest, gcovr, go, LLVM (libFuzzer, lldb-dap), tree-sitter, Python, lazygit, gh, git-lfs, OpenCode (`Brewfile.dev`) | x | x | |
+| `defaults` | macOS settings: key repeat, no autocorrect, Finder (hidden files, extensions, list view), Dock, screenshots to `~/Pictures/Screenshots`, tap to click; with `desktop` also what AeroSpace wants (menu bar hidden, one Space across displays) | x | x | |
+| `app:NAME` | one app each from `Brewfile.apps`: iterm2, docker-desktop, firefox, google-chrome, visual-studio-code, raycast, keka, stats, telegram | | docker-desktop | |
+
+The base (`Brewfile`: git, neovim, vim, tmux, ripgrep, fd, fzf, jq, htop, clang-format, ykman)
+is always there. Without questions: `--yes`, `--with dev,app:iterm2`, `--without desktop`.
+`macos-defaults restore` puts back every setting as it was before the first `macos-defaults apply`
+(`macos-defaults list` shows now / ours). A part left out keeps its apps installed; a left-out
+desktop loses its links.
 
 | System | What install.sh does |
 |---|---|
 | Arch | pacman packages from `install/packages/arch*.txt`, missing ones from the AUR (yay) |
 | Ubuntu 24.04+ | apt packages from `install/packages/ubuntu*.txt`, Hack Nerd Font download, Alacritty snap if apt's is too old |
-| macOS | `brew bundle` with `install/packages/Brewfile` (needs Homebrew) |
+| macOS | `brew bundle` with `install/packages/Brewfile` and the chosen parts (`Brewfile.desktop`, `.dev`, `.apps`): needs Apple's Command Line Tools (`xcode-select --install`: clang, swift, git, lldb) and Homebrew first |
 
 Then on every system: links the config files, installs oh-my-zsh and its plugins,
 makes zsh the login shell, writes the local files (below). Linux desktop: the keyboard
@@ -222,16 +239,22 @@ sandbox, Docker services, pf firewall). These dotfiles go on both, and the parts
 
 | On the Mac Studio | |
 |---|---|
-| SketchyBar | **AI** item: the server's mode (`ai`, `glimmer`, `nano`, `flash`, `uncensored`, `creative`, `off`); click opens the web chat. Hidden on other Macs |
+| SketchyBar | **AI** item: the server's mode (`ai`, `glimmer`, `nano`, `flash`, `uncensored`, `creative`, `off`), `+ Splash` while its second engine (Inco AI's Splash) runs; click opens the web chat. Hidden on other Macs |
 | Neovim | `<leader>am` lists "This Mac's AI server" after `./install.sh key nvim` in mac-studio-ai-server |
 | shell, tmux, Neovim | the same keys as on the laptop (`./install.sh` here, profile `macos`) |
 
 Setup, once:
 
 ```sh
-# Mac Studio
-cd ~/mac-studio-ai-server && ./install.sh all     # the server (its README)
-~/.dotfiles/install.sh                            # bar, shell, Neovim (optional on a server)
+# Mac Studio: Apple's tools, Homebrew, these dotfiles, then the server
+xcode-select --install                            # clang, clang++, swift, lldb, git, make
+/bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"
+eval "$(/opt/homebrew/bin/brew shellenv)"
+git clone -b local-ai git@github.com:darktime78/dotfiles.git ~/.dotfiles
+~/.dotfiles/install.sh --profile mac-studio       # menu: desktop, dev, macOS settings, apps (Docker Desktop on)
+git clone git@github.com:darktime78/mac-studio-ai-server.git ~/mac-studio-ai-server
+cd ~/mac-studio-ai-server && ./install.sh all     # the server (its README); Homebrew is already there
+./install.sh key nvim                             # Neovim on the Mac sees the server
 ./install.sh key laptop-arch                      # prints the laptop's key (sk-…)
 
 # laptop (Arch, with arch-local-ai installed)

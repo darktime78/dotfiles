@@ -1,0 +1,20 @@
+# macOS development (install.sh component "dev"): what Neovim's :Deps asks for on a Mac
+# C/C++ builds: ccache (compile cache), googletest (no GoogleTest build per project)
+brew "cmake"
+brew "ninja"
+brew "ccache"
+brew "googletest"
+brew "gcovr"
+brew "go"
+# LLVM's own clang (libFuzzer and sanitizers for <leader>mz, clang-tidy, lldb-dap). Homebrew
+# keeps it out of PATH, so Apple's clang stays the default: /opt/homebrew/opt/llvm/bin/...
+brew "llvm"
+# Neovim: Treesitter parsers, Mason's Python tools, <leader>gg
+brew "tree-sitter-cli"
+brew "python"
+brew "lazygit"
+# AI: <leader>o... and the CodeCompanion chat (the Mac Studio's server: mac-studio-ai-server)
+brew "opencode"
+# git: GitHub from the terminal (gh repo create, gh pr), large files
+brew "gh"
+brew "git-lfs"

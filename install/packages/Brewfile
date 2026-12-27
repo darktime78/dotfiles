@@ -1,16 +1,12 @@
-# macOS packages: brew bundle --file install/packages/Brewfile (install.sh does this)
-tap "nikitabobko/tap"
-tap "FelixKratz/formulae"
-
-# desktop: tiling WM, bar, window borders (macos/)
-cask "nikitabobko/tap/aerospace"
-brew "FelixKratz/formulae/sketchybar"
-brew "FelixKratz/formulae/borders"
-
-# terminal (the Alacritty cask is disabled in Homebrew; Ghostty has the same config)
-cask "ghostty"
-cask "font-hack-nerd-font"
-cask "zed"
+# macOS: the base, always installed (shell, editors, git; the profile "terminal" is only this).
+# The rest is chosen in install.sh's menu (or --with / --without), one file per part:
+#   Brewfile.desktop  desktop: AeroSpace, SketchyBar, borders, Ghostty, Nerd Font, Zed
+#   Brewfile.dev      development: C/C++, LLVM, Python, lazygit, gh, OpenCode
+#   Brewfile.apps     apps, each on its own (app:NAME)
+# By hand: brew bundle --file install/packages/Brewfile (and the others the same way)
+#
+# Apple's compilers (clang, clang++, swift, lldb, lldb-dap, make, git) come with the Xcode
+# Command Line Tools: xcode-select --install (install.sh checks). Not from Homebrew.
 
 # shell and tools (common/)
 brew "git"
@@ -24,12 +20,5 @@ brew "fzf"
 brew "htop"
 brew "wget"
 brew "clang-format"
-# C/C++ builds: ccache (compile cache), googletest (no GoogleTest build per project)
-brew "cmake"
-brew "ninja"
-brew "ccache"
-brew "googletest"
-brew "gcovr"
-brew "go"
 # YubiKey (yubikey-setup-mac, yubikey/README.md)
 brew "ykman"

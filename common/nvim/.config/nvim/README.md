@@ -59,6 +59,20 @@ curl -fsSL https://opencode.ai/install | bash   # or: npm i -g opencode-ai
 opencode auth login                    # pick a provider once
 ```
 
+macOS (the dotfiles' `install.sh` does all of this: part `dev`, `install/packages/Brewfile.dev`):
+
+```sh
+xcode-select --install          # Apple's clang, clang++, swift, lldb, lldb-dap, git, make
+brew install neovim git ripgrep fd cmake ninja ccache googletest gcovr clang-format \
+  tree-sitter-cli python lazygit opencode llvm   # llvm: libFuzzer for <leader>mz (Apple's clang has none)
+```
+
+Debugging on macOS: every configuration here (F5, `<leader>md`, `<leader>dA`, fuzz findings) runs
+**lldb-dap** instead of gdb: gdb from Homebrew runs on Apple silicon only after you sign it with a
+certificate of your own. The REPL takes lldb commands (`<leader>dR` = `register read`,
+`<leader>dM` = `memory read`); `:GdbDashboard` needs gdb. A signed gdb anyway:
+`vim.g.dap_use_gdb = true` in `options.lua`.
+
 **Check what is missing:** `:Deps` lists every program this config uses (required ones and
 the optional ones per feature: faster builds, tests, fuzzing, coverage, profiling, AI,
 clipboard), `i` there or `:Deps install` installs the missing required ones (`:Deps install
@@ -297,7 +311,8 @@ problem and the input that caused it is kept.
   (the seeds in the project stay as they are), findings to `build/fuzz/artifacts/<target>/`.
 * `<leader>mZ`: the findings (crash / leak / timeout / oom), newest first → reproduce it,
   **debug it in GDB** (the input as argument; stops where it crashes), minimize it, delete.
-* Needs `compiler-rt` (clang's libFuzzer and sanitizers; install.sh installs it). The template's
+* Needs `compiler-rt` (clang's libFuzzer and sanitizers; install.sh installs it). macOS:
+  Homebrew's `llvm` (`/opt/homebrew/opt/llvm/bin/clang++`, also over the `fuzz` preset's clang++). The template's
   example finds the calculator's real bugs: signed overflow in `add()` (UBSan) and
   `divide(INT64_MIN, -1)`. Other engines (OSS-Fuzz): `-DFUZZ_ENGINE=$LIB_FUZZING_ENGINE`.
 

@@ -42,18 +42,36 @@ function M.build_dir(root)
   return root .. "/build/fuzz"
 end
 
+---clang and clang++ that have libFuzzer: Apple's do not, so on macOS Homebrew's LLVM
+local function fuzz_cc()
+  local llvm = "/opt/homebrew/opt/llvm/bin/"
+  if vim.fn.has("mac") == 1 then
+    if vim.fn.executable(llvm .. "clang++") == 1 then
+      return llvm .. "clang", llvm .. "clang++"
+    end
+    return nil
+  end
+  if vim.fn.executable("clang++") == 1 then
+    return "clang", "clang++"
+  end
+end
+M.fuzz_cc = fuzz_cc
+
 ---Shell commands that configure and build the fuzz targets
 function M.build_script(root)
   local b = M.build_dir(root)
+  local cc, cxx = fuzz_cc()
   if has_fuzz_preset(root) then
-    return ("cd %s && cmake --preset fuzz && cmake --build %s"):format(q(root), q(b))
+    -- macOS: the preset's clang++ is Apple's (no libFuzzer); -D wins over the preset
+    local llvm = (vim.fn.has("mac") == 1 and cxx) and (" -DCMAKE_C_COMPILER=%s -DCMAKE_CXX_COMPILER=%s"):format(q(cc), q(cxx)) or ""
+    return ("cd %s && cmake --preset fuzz%s && cmake --build %s"):format(q(root), llvm, q(b))
   end
   local flags = "-fsanitize=fuzzer-no-link,address,undefined -fno-omit-frame-pointer -g"
   local gen = (vim.fn.executable("ninja") == 1 and not vim.uv.fs_stat(b .. "/CMakeCache.txt")) and " -G Ninja" or ""
   return table.concat({
     "cd " .. q(root) .. " &&",
     "cmake -S . -B " .. q(b) .. gen,
-    "-DCMAKE_BUILD_TYPE=RelWithDebInfo -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++",
+    "-DCMAKE_BUILD_TYPE=RelWithDebInfo -DCMAKE_C_COMPILER=" .. q(cc or "clang") .. " -DCMAKE_CXX_COMPILER=" .. q(cxx or "clang++"),
     q("-DCMAKE_C_FLAGS=" .. flags), q("-DCMAKE_CXX_FLAGS=" .. flags),
     q("-DCMAKE_EXE_LINKER_FLAGS=-fsanitize=address,undefined"),
     "-DENABLE_FUZZING=ON -DBUILD_FUZZERS=ON -DFUZZING=ON -DBUILD_TESTS=OFF",
@@ -162,8 +180,10 @@ function M.fuzz(target_name)
   if not root then
     return notify("not in a CMake project", vim.log.levels.WARN)
   end
-  if vim.fn.executable("clang++") == 0 then
-    return notify("libFuzzer needs clang: sudo pacman -S clang compiler-rt", vim.log.levels.ERROR)
+  if not fuzz_cc() then
+    local how = vim.fn.has("mac") == 1 and "brew install llvm (Apple's clang has no libFuzzer)"
+      or "sudo pacman -S clang compiler-rt"
+    return notify("libFuzzer needs clang: " .. how, vim.log.levels.ERROR)
   end
   require("util.run").shell(M.build_script(root), "Fuzz build", function()
     local targets = M.targets(root)

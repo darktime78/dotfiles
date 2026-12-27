@@ -17,9 +17,22 @@
 
 set -euo pipefail
 
-declare -A PREFIX=([nvim]=common/nvim/.config/nvim [yubikey]=yubikey [localai]=arch-local-ai)
-declare -A URL=([nvim]=git@github.com:darktime78/nvim-cpp.git [yubikey]=git@github.com:darktime78/yubikey-setup.git
-	[localai]=git@github.com:darktime78/arch-local-ai.git)
+# no associative arrays: macOS has bash 3.2
+NAMES="nvim yubikey localai"
+prefix_of() {
+	case $1 in
+	nvim) echo common/nvim/.config/nvim ;;
+	yubikey) echo yubikey ;;
+	localai) echo arch-local-ai ;;
+	esac
+}
+url_of() {
+	case $1 in
+	nvim) echo git@github.com:darktime78/nvim-cpp.git ;;
+	yubikey) echo git@github.com:darktime78/yubikey-setup.git ;;
+	localai) echo git@github.com:darktime78/arch-local-ai.git ;;
+	esac
+}
 BRANCH=${BRANCH:-master}
 
 usage() { sed -n '3,/^$/p' "$0" | sed 's/^# \{0,1\}//'; exit "${1:-0}"; }
@@ -30,18 +43,18 @@ cd "$(dirname "$(readlink -f "$0")")/.."
 cmd=${1:-}
 name=${2:-}
 if [[ $cmd == list ]]; then
-	for n in "${!PREFIX[@]}"; do printf '%-8s %-26s %s\n' "$n" "${PREFIX[$n]}" "${URL[$n]}"; done
+	for n in $NAMES; do printf '%-8s %-26s %s\n' "$n" "$(prefix_of "$n")" "$(url_of "$n")"; done
 	exit 0
 fi
 [[ $cmd == push || $cmd == pull ]] || usage 2
-[[ -n $name && -n ${PREFIX[$name]:-} ]] || { echo "NAME: ${!PREFIX[*]}" >&2; exit 2; }
-prefix=${PREFIX[$name]}
+[[ -n $name && -n $(prefix_of "$name") ]] || { echo "NAME: $NAMES" >&2; exit 2; }
+prefix=$(prefix_of "$name")
 remote=sub-$name
 [[ $name == nvim ]] && remote=nvim-cpp # the remote name older versions used
 
 # remote for this folder: add it, or follow REPO_URL if it was given
 if ! git remote get-url "$remote" >/dev/null 2>&1; then
-	git remote add "$remote" "${REPO_URL:-${URL[$name]}}"
+	git remote add "$remote" "${REPO_URL:-$(url_of "$name")}"
 elif [[ -n ${REPO_URL:-} ]]; then
 	git remote set-url "$remote" "$REPO_URL"
 fi

@@ -9,6 +9,8 @@
 -- missing ones changes).
 local M = {}
 
+local mac = vim.fn.has("mac") == 1
+
 -- need: "required" (the editor or the C++ workflow breaks without it) or a feature name
 -- bins: any one of them is enough. pkg: package per package manager (false: not packaged;
 -- hint says how). min: lowest version.
@@ -36,18 +38,27 @@ M.list = {
     pkg = { pacman = "cmake", apt = "cmake", brew = "cmake" } },
   { name = "ninja", need = "required", bins = { "ninja" }, what = "build",
     pkg = { pacman = "ninja", apt = "ninja-build", brew = "ninja" } },
-  { name = "gdb", need = "required", bins = { "gdb" }, min = "14", what = "debugger (DAP needs gdb 14+)",
+  -- macOS: lldb-dap (Xcode's, or LLVM's from Homebrew) instead of gdb, which needs a signing
+  -- certificate there; vim.g.dap_use_gdb = true to use a signed gdb anyway (plugins/dap.lua)
+  mac and { name = "lldb-dap", need = "required", bins = { "lldb-dap" },
+    file = { "/Library/Developer/CommandLineTools/usr/bin/lldb-dap",
+      "/Applications/Xcode.app/Contents/Developer/usr/bin/lldb-dap", "/opt/homebrew/opt/llvm/bin/lldb-dap" },
+    what = "debugger (F5, <leader>md)", pkg = { brew = "llvm" }, hint = "xcode-select --install" }
+  or { name = "gdb", need = "required", bins = { "gdb" }, min = "14", what = "debugger (DAP needs gdb 14+)",
     pkg = { pacman = "gdb", apt = "gdb", brew = "gdb" } },
-  { name = "binutils", need = "required", bins = { "readelf" }, what = "ccache / mold check, perf symbols (c++filt)",
-    pkg = { pacman = "binutils", apt = "binutils", brew = "binutils" } },
+  { name = "binutils", need = mac and "Linux builds" or "required", bins = { "readelf" },
+    what = "ccache / mold check, perf symbols (c++filt)",
+    pkg = { pacman = "binutils", apt = "binutils", brew = false }, hint = "macOS: otool and nm (Xcode) instead" },
   { name = "ccache", need = "faster builds", bins = { "ccache" }, pkg = { pacman = "ccache", apt = "ccache", brew = "ccache" } },
   { name = "mold", need = "faster builds", bins = { "mold" }, pkg = { pacman = "mold", apt = "mold", brew = false },
     hint = "macOS: the system linker is used" },
   { name = "GoogleTest", need = "tests", file = { "/usr/include/gtest/gtest.h", "/usr/local/include/gtest/gtest.h",
     "/opt/homebrew/include/gtest/gtest.h" }, what = "no GoogleTest download per project",
     pkg = { pacman = "gtest", apt = "libgtest-dev", brew = "googletest" } },
-  { name = "clang++", need = "fuzzing", bins = { "clang++" }, what = "<leader>mz (libFuzzer, sanitizers)",
-    pkg = { pacman = "clang compiler-rt", apt = "clang", brew = "llvm" } },
+  { name = "clang++", need = "fuzzing", bins = mac and {} or { "clang++" }, what = "<leader>mz (libFuzzer, sanitizers)",
+    file = mac and { "/opt/homebrew/opt/llvm/bin/clang++" } or nil,
+    pkg = { pacman = "clang compiler-rt", apt = "clang", brew = "llvm" },
+    hint = mac and "Apple's clang++ has no libFuzzer: brew install llvm" or nil },
   { name = "gcovr", need = "coverage", bins = { "gcovr" }, min = "7", pkg = { pacman = "gcovr", apt = "gcovr", brew = "gcovr" },
     hint = "pipx install gcovr" },
   { name = "perf", need = "profiling", bins = { "perf" }, pkg = { pacman = "perf", apt = "linux-tools-common", brew = false },
@@ -56,7 +67,7 @@ M.list = {
     pkg = { pacman = false, apt = false, brew = false }, hint = "cargo install inferno (or yay -S inferno)" },
   -- AI, terminal, clipboard
   { name = "opencode", need = "AI", bins = { "opencode" }, what = "<leader>o…, CodeCompanion chat",
-    pkg = { pacman = false, apt = false, brew = false }, hint = "curl -fsSL https://opencode.ai/install | bash" },
+    pkg = { pacman = false, apt = false, brew = "opencode" }, hint = "curl -fsSL https://opencode.ai/install | bash" },
   { name = "tmux", need = "AI", bins = { "tmux" }, what = "OpenCode in a tmux pane (<leader>ov)",
     pkg = { pacman = "tmux", apt = "tmux", brew = "tmux" } },
   { name = "clipboard", need = "clipboard", bins = { "wl-copy", "xclip", "xsel", "pbcopy" }, what = "\"+y to the system clipboard",

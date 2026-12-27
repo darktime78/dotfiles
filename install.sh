@@ -5,9 +5,20 @@
 #   ./install.sh                      sway + waybar on Linux, AeroSpace + SketchyBar on macOS
 #   ./install.sh --profile i3         i3 + polybar (X11), the same look and keys as sway
 #   ./install.sh --profile terminal   only zsh, tmux, vim / nvim, git (servers, WSL)
+#   ./install.sh --profile mac-studio macOS on the Mac Studio AI server (mac-studio-ai-server)
+#
+# macOS: a menu picks the parts (the first time, or with --select; remembered in
+# ~/.config/dotfiles/macos):
+#   desktop    AeroSpace, SketchyBar, borders, Ghostty, Nerd Font, Zed
+#   dev        C/C++ (cmake, ninja, ccache, googletest, gcovr), LLVM, Python, lazygit, gh, OpenCode
+#   defaults   macOS settings: keyboard, Finder, Dock, screenshots, trackpad (macos-defaults)
+#   app:NAME   one app from install/packages/Brewfile.apps (iterm2, docker-desktop, firefox, ...)
+# Profile macos: desktop dev defaults. mac-studio: the same + app:docker-desktop. terminal: none.
 #
 # Options
 #   --os arch|ubuntu|macos   don't detect the system
+#   --with A,B / --without A,B   macOS: add / leave out parts (no menu): --with app:iterm2
+#   --select                 macOS: show the menu again
 #   --links-only             no packages, no downloads: only link the config files
 #   --yes                    no questions (git name/email stay a template)
 #   --dry-run                show what would be done, change nothing
@@ -30,7 +41,7 @@ OLD_NAMES="My_linux_settings" # earlier names of this repo (any upper / lower ca
 # earlier places of this repo: where install.sh ran last time, and the usual ones
 PREV_REPOS="$(cat "$STATE/repo" 2>/dev/null) $HOME/dotfiles $HOME/.dotfiles"
 BACKUP=$STATE/backup-$(date +%Y%m%d-%H%M%S)
-OS="" PROFILE="" LINKS_ONLY=0 YES=0 DRY=0 UNLINK=0
+OS="" PROFILE="" LINKS_ONLY=0 YES=0 DRY=0 UNLINK=0 WITH="" WITHOUT="" SELECT=0
 
 c_b=$'\e[1;34m' c_y=$'\e[1;33m' c_r=$'\e[1;31m' c_g=$'\e[1;32m' c_0=$'\e[0m'
 step() { printf '\n%s==> %s%s\n' "$c_b" "$*" "$c_0"; }
@@ -48,6 +59,9 @@ while (($#)); do
 	case $1 in
 	--os) OS=${2:-}; shift ;;
 	--profile) PROFILE=${2:-}; shift ;;
+	--with) WITH+=" ${2:-}"; shift ;;
+	--without) WITHOUT+=" ${2:-}"; shift ;;
+	--select) SELECT=1 ;;
 	--links-only) LINKS_ONLY=1 ;;
 	--yes | -y) YES=1 ;;
 	--dry-run | -n) DRY=1 ;;
@@ -74,15 +88,90 @@ if [[ -z $OS ]]; then
 fi
 case $OS in arch | ubuntu | macos) ;; *) die "--os: arch, ubuntu or macos" ;; esac
 
+MAC_CONF=$HOME/.config/dotfiles/macos # macOS: profile=... and parts=...
+mac_saved() { sed -n "s/^$1=//p" "$MAC_CONF" 2>/dev/null | tail -n1; }
 if [[ -z $PROFILE ]]; then
-	if [[ $OS == macos ]]; then PROFILE=macos
+	if [[ $OS == macos ]]; then PROFILE=$(mac_saved profile); PROFILE=${PROFILE:-macos}
 	elif [[ -r $HOME/.config/dotfiles/profile ]]; then PROFILE=$(cat "$HOME/.config/dotfiles/profile")
 	else PROFILE=wayland; fi
 fi
 case $OS:$PROFILE in
-macos:macos | macos:terminal | arch:wayland | arch:i3 | arch:terminal | ubuntu:wayland | ubuntu:i3 | ubuntu:terminal) ;;
-*) die "profile $PROFILE does not work on $OS (Linux: wayland, i3, terminal; macOS: macos, terminal)" ;;
+macos:macos | macos:mac-studio | macos:terminal | arch:wayland | arch:i3 | arch:terminal | ubuntu:wayland | ubuntu:i3 | ubuntu:terminal) ;;
+*) die "profile $PROFILE does not work on $OS (Linux: wayland, i3, terminal; macOS: macos, mac-studio, terminal)" ;;
 esac
+
+# ---------------------------------------------------------------- macOS parts (menu)
+APPS_FILE=$REPO/install/packages/Brewfile.apps
+PARTS=""
+has_part() { [[ " $PARTS " == *" $1 "* ]]; }
+add_part() { has_part "$1" || PARTS="${PARTS:+$PARTS }$1"; }
+del_part() { local p out=""; for p in $PARTS; do [[ $p == "$1" ]] || out="${out:+$out }$p"; done; PARTS=$out; }
+app_names() { sed -n 's/^cask "\([^"]*\)".*/\1/p' "$APPS_FILE"; }
+app_what() { sed -n "s/^cask \"$1\"[^#]*# *//p" "$APPS_FILE"; }
+part_ok() {
+	case $1 in
+	desktop | dev | defaults) return 0 ;;
+	app:*) app_names | grep -qx "${1#app:}" ;;
+	*) return 1 ;;
+	esac
+}
+part_what() {
+	case $1 in
+	desktop) echo "AeroSpace, SketchyBar, borders, Ghostty, Nerd Font, Zed" ;;
+	dev) echo "C/C++, LLVM (libFuzzer), Python, lazygit, gh, git-lfs, OpenCode" ;;
+	defaults) echo "macOS settings: keyboard, Finder, Dock, screenshots, trackpad (undo: macos-defaults restore)" ;;
+	app:*) app_what "${1#app:}" ;;
+	esac
+}
+choose_parts() { # numbered list, numbers toggle, Enter keeps
+	local all p i ans n
+	all="desktop dev defaults"
+	for p in $(app_names); do all="$all app:$p"; done
+	while :; do
+		printf '\n    macOS, profile %s: what to set up (numbers switch, Enter: go on)\n' "$PROFILE"
+		i=0
+		for p in $all; do
+			i=$((i + 1))
+			if has_part "$p"; then n="[x]"; else n="[ ]"; fi
+			printf '    %2d %s %-24s %s\n' "$i" "$n" "$p" "$(part_what "$p")"
+		done
+		read -r -p "    > " ans </dev/tty || ans=""
+		[[ -z $ans ]] && break
+		for n in ${ans//,/ }; do
+			i=0
+			for p in $all; do
+				i=$((i + 1))
+				[[ $i == "$n" ]] || continue
+				if has_part "$p"; then del_part "$p"; else add_part "$p"; fi
+			done
+		done
+	done
+}
+if [[ $OS == macos ]]; then
+	case $PROFILE in
+	macos) DEFAULT_PARTS="desktop dev defaults" ;;
+	mac-studio) DEFAULT_PARTS="desktop dev defaults app:docker-desktop" ;;
+	*) DEFAULT_PARTS="" ;;
+	esac
+	saved=0
+	if [[ -r $MAC_CONF ]] && [[ $(mac_saved profile) == "$PROFILE" ]]; then
+		PARTS=$(mac_saved parts) saved=1
+	else
+		PARTS=$DEFAULT_PARTS
+	fi
+	for p in ${WITH//,/ }; do part_ok "$p" || die "--with $p: desktop, dev, defaults or app:NAME ($(app_names | tr '\n' ' '))"; add_part "$p"; done
+	for p in ${WITHOUT//,/ }; do part_ok "$p" || die "--without $p: desktop, dev, defaults or app:NAME"; del_part "$p"; done
+	if ((SELECT)) || { ((!saved)) && [[ -z $WITH$WITHOUT ]]; }; then
+		if ((!YES)) && [[ -t 0 ]]; then choose_parts; fi
+	fi
+	# remembered, except from the git hook's quiet --links-only run (that is no choice)
+	if ((!DRY)) && ((!UNLINK)) && { ((!LINKS_ONLY)) || ((saved || SELECT)) || [[ -n $WITH$WITHOUT ]]; }; then
+		mkdir -p "${MAC_CONF%/*}"
+		printf 'profile=%s\nparts=%s\n' "$PROFILE" "$PARTS" >"$MAC_CONF"
+	fi
+elif [[ -n $WITH$WITHOUT ]] || ((SELECT)); then
+	die "--with, --without, --select: macOS only (Linux: --profile)"
+fi
 
 # which folders get linked into $HOME
 PKGS="common/zsh common/tmux common/vim common/git common/clang-format common/nvim common/ccache"
@@ -91,9 +180,13 @@ wayland | i3)
 	PKGS+=" common/alacritty common/ghostty linux/rofi linux/fontconfig linux/ncmpcpp"
 	PKGS+=" linux/scripts linux/systemd linux/docker"
 	;;
-macos) PKGS+=" common/alacritty common/ghostty macos/aerospace macos/sketchybar" ;;
 terminal) [[ $OS != macos ]] && PKGS+=" linux/scripts linux/systemd linux/docker" ;;
 esac
+MAC_DESKTOP_PKGS="common/alacritty common/ghostty macos/aerospace macos/sketchybar"
+if [[ $OS == macos ]]; then
+	PKGS+=" macos/scripts"
+	has_part desktop && PKGS+=" $MAC_DESKTOP_PKGS"
+fi
 case $PROFILE in
 wayland) PKGS+=" wayland/sway wayland/waybar wayland/mako" ;;
 i3) PKGS+=" i3/i3 i3/polybar i3/dunst i3/picom i3/x11" ;;
@@ -329,15 +422,27 @@ fonts_download() {
 }
 
 packages_macos() {
+	# clang, swift, git, make, lldb: Apple's Command Line Tools (or Xcode); Homebrew needs them too
+	if ! xcode-select -p >/dev/null 2>&1; then
+		xcode-select --install 2>/dev/null || true
+		die "install Apple's Command Line Tools in the window that opened (clang, swift, git), then run ./install.sh again"
+	fi
 	if ! have brew; then
 		[[ -x /opt/homebrew/bin/brew ]] && eval "$(/opt/homebrew/bin/brew shellenv)"
 	fi
 	have brew || die 'install Homebrew first: /bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"'
-	if [[ $PROFILE == terminal ]]; then
-		run brew install git neovim vim tmux jq ripgrep fd fzf htop
-	else
-		run brew bundle --file "$REPO/install/packages/Brewfile" || warn "brew bundle: some packages failed"
-	fi
+	# one Brewfile from the base and the chosen parts (install/packages/Brewfile*)
+	local d=$REPO/install/packages f p
+	f=$(mktemp "${TMPDIR:-/tmp}/dotfiles-Brewfile.XXXXXX")
+	cat "$d/Brewfile" >"$f"
+	has_part desktop && cat "$d/Brewfile.desktop" >>"$f"
+	has_part dev && cat "$d/Brewfile.dev" >>"$f"
+	for p in $PARTS; do
+		[[ $p == app:* ]] && grep "^cask \"${p#app:}\"" "$APPS_FILE" >>"$f"
+	done
+	info "parts: ${PARTS:-base only} (change: ./install.sh --select)"
+	run brew bundle --file "$f" || warn "brew bundle: some packages failed"
+	rm -f "$f"
 }
 
 # ---------------------------------------------------------------- shell
@@ -391,7 +496,7 @@ local_files() {
 		local_file "$HOME/.config/ghostty/local" "# this machine only, e.g. font-size = 12"
 	fi
 	# Zed changes its settings file itself, so it is a copy (once), not a link
-	if ((DESKTOP)) || [[ $PROFILE == macos ]]; then
+	if ((DESKTOP)) || { [[ $OS == macos ]] && has_part desktop; }; then
 		local zs=$HOME/.config/zed/settings.json
 		if [[ ! -e $zs ]]; then
 			info "new: ~/.config/zed/settings.json (Hack fonts, dark, no telemetry)"
@@ -495,10 +600,28 @@ linux_docker() {
 }
 
 macos_extras() {
-	[[ $PROFILE == macos ]] || return 0
-	info "start AeroSpace (it starts SketchyBar and the borders): open -a AeroSpace"
-	info "recommended: System Settings > Desktop & Dock > \"Displays have separate Spaces\" off,"
-	info "             and \"Automatically hide and show the menu bar\": Always"
+	local opt=""
+	has_part desktop && opt="--desktop"
+	if has_part defaults && ((LINKS_ONLY)); then
+		info "macOS settings: not with --links-only (macos-defaults apply)"
+	elif has_part defaults; then
+		if ((DRY)); then opt="$opt --dry-run"; fi
+		# shellcheck disable=SC2086
+		"$REPO/macos/scripts/.local/bin/macos-defaults" apply $opt || warn "macos-defaults: some settings failed"
+	elif [[ -f $STATE/macos-defaults.tsv ]]; then
+		info "macOS settings are still the dotfiles' ones: macos-defaults restore puts back yours"
+	fi
+	if has_part desktop; then
+		info "start AeroSpace (it starts SketchyBar and the borders): open -a AeroSpace"
+		has_part defaults || info "AeroSpace wants: System Settings > Desktop & Dock > \"Displays have separate Spaces\" off, menu bar hidden (or: --with defaults)"
+	fi
+	if [[ $PROFILE == mac-studio ]]; then
+		info "AI server next: git clone git@github.com:darktime78/mac-studio-ai-server.git ~/mac-studio-ai-server"
+		info "                cd ~/mac-studio-ai-server && ./install.sh all (power, firewall, Docker, models)"
+		if has_part app:docker-desktop || [[ -d /Applications/Docker.app ]]; then
+			info "Docker Desktop: open it once, accept the terms, \"Start Docker Desktop when you sign in\" on"
+		fi
+	fi
 }
 
 # ================================================================ main
@@ -514,6 +637,17 @@ fi
 step "Links"
 remove_stale
 for p in $PKGS; do link_pkg "$p"; done
+# macOS desktop left out: its links go (the apps stay installed)
+if [[ $OS == macos ]] && ! has_part desktop; then
+	n=0
+	for p in $MAC_DESKTOP_PKGS; do
+		while IFS= read -r src; do
+			l=$HOME/${src#"$REPO/$p/"}
+			if [[ -L $l ]] && [[ $(abs_target "$l") == "$src" ]]; then run rm -f "$l"; n=$((n + 1)); fi
+		done < <(find "$REPO/$p" \( -type f -o -type l \) ! -name '.DS_Store')
+	done
+	((n)) && info "desktop not chosen: $n of its links removed"
+fi
 # YubiKey scripts (yubikey/, also its own repository): the one for this system
 case $OS in
 macos) link_one "$REPO/yubikey/macos/yubikey-setup-mac" .local/bin/yubikey-setup-mac ;;
