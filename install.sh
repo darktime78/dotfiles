@@ -13,6 +13,9 @@
 # Run as your normal user (it uses sudo for packages). Re-running is safe.
 set -euo pipefail
 
+# an Intel MacBook: the macOS installer (same options)
+if [ "$(uname -s)" = Darwin ]; then exec /bin/bash "$(dirname "$0")/install-macos.sh" "$@"; fi
+
 here="$(cd "$(dirname "$(readlink -f "$0")")" && pwd)"
 # shellcheck source=bin/localai-lib.sh
 . "$here/bin/localai-lib.sh"

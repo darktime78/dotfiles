@@ -368,6 +368,20 @@ The servers stay on the host. The `nvim-cpp` container (`nvimcpp`) uses them lik
 Setup on the host: `./install.sh` (re-running is safe) installs and enables `localai-ctl.service`.
 Check: `localai status` shows a `localai-ctl` row with the socket path.
 
+## Intel MacBook (macOS 13+)
+
+`./install.sh` on an Intel Mac runs `install-macos.sh`: MacPorts instead of pacman, launchd
+instead of systemd, the same `localai`, OpenCode settings and models. Everything runs on the CPU:
+
+- llama.cpp is built on the Mac for its own CPU (`port install ggml -metal +native`, about 15
+  minutes): the ready-made package has no AVX-512. `localai doctor` says which one you have.
+- autocomplete is the 0.5B model (`PULL_ROLES` in `localai.conf` leaves the 1.5B out).
+- no `claude-local`, `localai gpu`, zram or driver steps.
+- services: `~/Library/LaunchAgents/com.localai.{router,fim,studio}.plist`; logs:
+  `localai logs router` or `~/Library/Logs/localai`.
+- how it works: `bin/localai-darwin.sh` gives the scripts `systemctl`, `journalctl`, `free` …
+  for launchd, and MacPorts' bash and GNU tools.
+
 ## Mac Studio over the home network (`localai studio`)
 
 With a Mac Studio running [mac-studio-ai-server](https://github.com/darktime78/mac-studio-ai-server)
