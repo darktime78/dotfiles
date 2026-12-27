@@ -201,13 +201,14 @@ class Proxy(BaseHTTPRequestHandler):
     def send_to_studio(self, body):
         """True when the Mac Studio took the request (whatever it answered)."""
         new = body
-        if body and "json" in (self.headers.get("Content-Type") or "json"):
+        # any JSON body, whatever its Content-Type says (curl -d sends form-urlencoded)
+        if body:
             try:
                 data = json.loads(body)
                 if isinstance(data, dict) and data.get("model") in MAP:
                     data["model"] = MAP[data["model"]]
                     new = json.dumps(data).encode()
-            except ValueError:
+            except (ValueError, UnicodeDecodeError):
                 pass
         headers = {k: v for k, v in self.headers.items() if k.lower() not in AUTH}
         key = studio_key()

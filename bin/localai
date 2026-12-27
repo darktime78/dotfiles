@@ -338,7 +338,7 @@ pick() {
   if command -v fzf >/dev/null 2>&1 && { : </dev/tty; } 2>/dev/null; then
     local args=(--delimiter=$'\t' --with-nth=1 --prompt="$prompt> " --height=80% --reverse --no-sort)
     [ -n "$preview" ] && args+=(--preview "$preview" --preview-window=right,45%,wrap)
-    printf '%s\n' "$lines" | fzf "${args[@]}" </dev/tty
+    printf '%s\n' "$lines" | fzf "${args[@]}"   # fzf reads the keys from /dev/tty itself
     return
   fi
   # no fzf: numbered list
