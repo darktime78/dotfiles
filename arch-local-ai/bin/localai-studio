@@ -12,6 +12,11 @@ client sent. Requests to the local router are passed through unchanged.
 STUDIO_MODE: auto (default: Mac Studio, local when it doesn't answer), studio (Mac Studio only,
 errors when it is away), local (never the Mac Studio).
 
+It also keeps the model list of OpenCode true: every STUDIO_MODELS_SECONDS it asks the Mac which
+model stands behind each alias (coder, assistant …: the mode chosen there decides) and writes the
+real names into ~/.config/opencode/opencode.jsonc. OpenCode 2 re-reads that file when it changes.
+`localai-studio --sync-models` does it once and prints the list.
+
 Settings: the STUDIO_* lines of ~/.config/localai/localai.conf (`localai studio` writes them).
 Python standard library only.
 """
@@ -41,6 +46,9 @@ DEFAULTS = {
     # Mac Studio aliases a client may ask for directly (Neovim's <leader>am lists them): what
     # the local router answers instead while the Mac is away. The reverse of STUDIO_MAP is added.
     "STUDIO_FALLBACK_MAP": "home=qwen-chat gemma=qwen-chat",
+    "STUDIO_MODELS_SECONDS": "60",  # 0: never rewrite OpenCode's model list on its own
+    "AGENT_MODEL": "Qwen3.5-4B-UD-Q4_K_XL.gguf",
+    "CHAT_MODEL": "Qwen3.5-9B-UD-Q4_K_XL.gguf",
 }
 
 
@@ -50,7 +58,7 @@ def load_conf(path):
     try:
         lines = open(path, encoding="utf-8").read().splitlines()
     except OSError:
-        return conf
+        lines = []
     for line in lines:
         m = re.match(r"^\s*([A-Z_][A-Z0-9_]*)=(.*)$", line)
         if not m:
@@ -269,6 +277,123 @@ class Proxy(BaseHTTPRequestHandler):
         return True
 
 
+# ------------------------------------------------------------------ OpenCode's model list
+OPENCODE = os.path.expanduser("~/.config/opencode/opencode.jsonc")
+MARK = ("// >>> mac-studio models", "// <<< mac-studio models")
+ROLES = {"qwen-agent": ("agent", "AGENT_MODEL"), "qwen-chat": ("chat", "CHAT_MODEL")}
+# context, output: what the Mac's engine is set up for (128 GB shared by all its models)
+LIMITS = {"coder": (131072, 16384), "assistant": (262144, 16384)}
+HIDDEN = {"home"}  # the voice assistant: the same model as assistant, cut to short answers
+
+
+def pretty(model_id):
+    """openai/Laguna-S-2.1-oQ4e-fast -> Laguna-S-2.1-oQ4e-fast; Mistral's code name gets its real one."""
+    name = model_id.split("/")[-1]
+    return name.replace("NemoChonk-", "Mistral-5-") if name.startswith("NemoChonk-") else name
+
+
+def mac_models():
+    """[(alias, real model)] this key may use; None when the Mac doesn't tell."""
+    if MODE == "local":
+        return None
+    found = []
+    for path in ("/v1/model/info", "/v1/models"):  # the second one: aliases only
+        conn = H.conn(6)
+        try:
+            conn.request("GET", STUDIO[3] + path, headers={"Authorization": "Bearer " + studio_key()})
+            resp = conn.getresponse()
+            data = json.loads(resp.read()).get("data") if resp.status == 200 else None
+            for m in data or []:
+                if (m.get("model_info") or {}).get("mode", "chat") not in ("chat", None):
+                    continue
+                alias = m.get("model_name") or m.get("id")
+                real = (m.get("litellm_params") or {}).get("model") or ""
+                if re.fullmatch(r"[A-Za-z0-9._:-]+", alias or "") and alias not in HIDDEN | set(ROLES) \
+                        and alias not in [a for a, _ in found]:
+                    found.append((alias, pretty(real)))
+        except (OSError, http.client.HTTPException, ValueError, AttributeError, TypeError):
+            pass
+        finally:
+            conn.close()
+        if found:
+            return found
+    return None
+
+
+def sync_opencode(models):
+    """Write the real names; models: from mac_models(), [] when the Mac is switched off here."""
+    try:
+        text = open(OPENCODE, encoding="utf-8").read()
+    except OSError:
+        return "no " + OPENCODE
+    a, b = text.find(MARK[0]), text.find(MARK[1])
+    if a < 0 or b < a:
+        return "%s has no '%s' lines: run arch-local-ai/install.sh --no-models" % (OPENCODE, MARK[0])
+    real = dict(models)
+    entries = []
+    for alias, name in models:
+        ctx, out = LIMITS.get(alias, (32768, 8192))
+        entries.append(
+            '        %s: {\n          "name": %s,\n          "modelID": %s,\n'
+            '          "capabilities": { "tools": true, "input": ["text"], "output": ["text"] },\n'
+            '          "limit": { "context": %d, "output": %d }\n        }'
+            % (json.dumps(alias), json.dumps("%s · Mac Studio%s" % (name or alias, " (%s)" % alias if name else ""),
+                                             ensure_ascii=False), json.dumps(alias), ctx, out))
+    body = "\n" + ",\n".join(entries) + ("\n" if entries else "") + "        "
+    new = text[:a + len(MARK[0])] + body + text[b:]
+    # the entry before the block needs a comma only when something follows it
+    head, tail = new.split(MARK[0], 1)
+    code = [i for i, l in enumerate(head.split("\n")) if l.strip() and not l.strip().startswith("//")]
+    lines = head.split("\n")
+    if code and lines[code[-1]].strip() in ("}", "},"):
+        lines[code[-1]] = lines[code[-1]].rstrip().rstrip(",") + ("," if entries else "")
+    new = "\n".join(lines) + MARK[0] + tail
+    for local, (role, var) in ROLES.items():
+        name = re.sub(r"\.gguf$", "", os.path.basename(C[var])) + " · laptop"
+        mac = MAP.get(local)
+        if mac in real:
+            name = "%s · Mac Studio, else %s" % (real[mac] or mac, name)
+        new = re.sub(r'("%s": \{\s*"name": )"[^"\n]*"' % local,
+                     lambda m, n=name: m.group(1) + json.dumps("%s (%s)" % (n, role), ensure_ascii=False), new, count=1)
+    try:  # never leave OpenCode with a file it can't read
+        json.loads(re.sub(r"(?m)^\s*//.*$", "", new))
+    except ValueError as e:
+        if new != text:
+            return "%s left as it is (own changes in it? %s)" % (OPENCODE, e)
+    if new != text:
+        with open(OPENCODE, "w", encoding="utf-8") as f:
+            f.write(new)
+        log("OpenCode's model list: " + (", ".join("%s = %s" % (x, y or "?") for x, y in models) or "this laptop only"))
+    return ""
+
+
+def watch_models():
+    every = int(C["STUDIO_MODELS_SECONDS"] or 0)
+    said = ""
+    while every > 0 and MODE != "local":
+        models = mac_models()
+        if models:  # away: keep the last list, the names come back with the Mac
+            try:
+                err = sync_opencode(models)
+            except OSError as e:
+                err = str(e)
+            if err and err != said:
+                log(err)
+            said = err
+        time.sleep(max(15, every))
+
+
+def sync_once():
+    models = mac_models()
+    if models is None and MODE != "local":
+        sys.exit("the Mac Studio does not tell its models (away, or the key was refused): the list stays as it was")
+    err = sync_opencode(models or [])
+    if err:
+        sys.exit(err)
+    for alias, name in models or []:
+        print("%-12s %s" % (alias, name or "?"))
+
+
 class Server(ThreadingHTTPServer):
     daemon_threads = True
 
@@ -279,10 +404,13 @@ class Server(ThreadingHTTPServer):
 
 
 def main():
+    if sys.argv[1:] == ["--sync-models"]:
+        return sync_once()
     port = int(C["STUDIO_PORT"])
     srv = Server(("127.0.0.1", port), Proxy)
     where = C["STUDIO_URL"] or "(no STUDIO_URL: local only)"
     log("localai-studio on 127.0.0.1:%d  mode %s  studio %s  local 127.0.0.1:%d" % (port, MODE, where, LOCAL[1]))
+    threading.Thread(target=watch_models, daemon=True).start()
     try:
         srv.serve_forever()
     except KeyboardInterrupt:

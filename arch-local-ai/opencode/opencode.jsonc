@@ -3,7 +3,8 @@
 // Models come from the llama-server router (localai-router, port 8080):
 //   local/qwen-agent  Qwen3.5-4B, no thinking, tool calling -> build / plan / tester
 //   local/qwen-chat   Qwen3.5-9B, thinking on, no tools     -> chat
-//   local/coder, local/assistant   Mac Studio models (localai studio, port 8090)
+//   local/coder, local/assistant …   Mac Studio models (localai studio, port 8090), filled in
+//                     by localai-studio; the names below follow what really answers
 // Switch agents in the TUI with Tab; switch models with /models.
 {
   "$schema": "https://opencode.ai/config.json",
@@ -20,14 +21,14 @@
       },
       "models": {
         "qwen-agent": {
-          "name": "Auto · agent (Mac coder / laptop Qwen3.5 4B)",
+          "name": "Qwen3.5 4B · agent (local)",
           "modelID": "qwen-agent",
           "capabilities": { "tools": true, "input": ["text"], "output": ["text"] },
           // must match AGENT_CTX in ~/.config/localai/localai.conf
           "limit": { "context": 32768, "output": 8192 }
         },
         "qwen-chat": {
-          "name": "Auto · chat (Mac assistant / laptop Qwen3.5 9B)",
+          "name": "Qwen3.5 9B · chat, thinking (local)",
           "modelID": "qwen-chat",
           "capabilities": {
             "tools": true,
@@ -38,22 +39,10 @@
           // must match CHAT_CTX
           "limit": { "context": 16384, "output": 6144 }
         },
-        // Mac Studio models by their own names, with their full context. They need
-        // `localai studio on`; while the Mac is away qwen-agent / qwen-chat answer instead,
-        // so a session longer than their context fails until it is back.
-        // What `coder` is depends on the mode on the Mac: ./install.sh mode ai|nano|glimmer|flash
-        "coder": {
-          "name": "Mac Studio · coder (code, architecture, review)",
-          "modelID": "coder",
-          "capabilities": { "tools": true, "input": ["text"], "output": ["text"] },
-          "limit": { "context": 131072, "output": 16384 }
-        },
-        "assistant": {
-          "name": "Mac Studio · assistant (documents, tests, chat)",
-          "modelID": "assistant",
-          "capabilities": { "tools": true, "input": ["text"], "output": ["text"] },
-          "limit": { "context": 262144, "output": 16384 }
-        }
+        // The Mac Studio's models are written between these two lines by localai-studio, under
+        // the names of what is loaded there now (`localai studio models` does it at once).
+        // >>> mac-studio models
+        // <<< mac-studio models
       }
     }
   },
