@@ -34,6 +34,7 @@
 #   localai studio on|off         switch it on / back to this laptop only
 #   localai studio mode auto|studio|local   auto: Mac first, local when away (default)
 #   localai studio test           one short request through it, says who answered
+#   localai studio models         what the Mac has loaded; writes the real names into OpenCode /models
 #   (macOS, an Intel MacBook: the same commands; the models run on the CPU, no gpu command)
 #   localai chat                  open the browser chat UI
 #   localai uninstall [--purge|--yes|--dry-run|--packages]   remove everything install.sh set up
@@ -629,7 +630,11 @@ studio_sync_opencode() {
     { warn "$oc: no local baseURL line found; point providers.local.settings.baseURL to http://127.0.0.1:$port/v1 yourself"; return 0; }
   sed -i "s|\"baseURL\": \"http://127.0.0.1:[0-9]*/v1\"|\"baseURL\": \"http://127.0.0.1:$port/v1\"|" "$oc"
   dim "OpenCode -> http://127.0.0.1:$port/v1 (restart OpenCode sessions that are open)"
+  studio_sync_models >/dev/null || true
 }
+
+# OpenCode's /models: the real names of what the Mac Studio has loaded
+studio_sync_models() { LOCALAI_CONF="$LOCALAI_CONF" "$here/localai-studio" --sync-models; }
 
 studio_apply() {
   studio_sync_opencode
@@ -705,6 +710,7 @@ cmd_studio() {
       [[ "$m" =~ ^(auto|studio|local)$ ]] || die "usage: localai studio mode auto|studio|local"
       set_conf STUDIO_MODE "$m"
       [ "$(state "$STUDIO")" = active ] && sc restart "$STUDIO"
+      studio_sync_models >/dev/null || true
       info "mode $m"
       ;;
     test)
@@ -720,8 +726,13 @@ cmd_studio() {
       rm -f "$hdr"
       info "answered by: ${who:-?} — $(jq -r '.choices[0].message.content // .error.message // .' <<<"$out" 2>/dev/null | head -c 120)"
       ;;
+    models)
+      [ "$STUDIO_ENABLED" = 1 ] || die "Mac Studio is off: localai studio setup …"
+      studio_sync_models || die "OpenCode's list was not updated"
+      dim "in OpenCode: /models (an open OpenCode picks the list up by itself)"
+      ;;
     sync) studio_sync_opencode ;; # used by install.sh after it rewrote opencode.jsonc
-    *) die "usage: localai studio [status|setup URL [KEY]|on|off|mode auto|studio|local|test]" ;;
+    *) die "usage: localai studio [status|setup URL [KEY]|on|off|mode auto|studio|local|test|models]" ;;
   esac
 }
 

@@ -436,6 +436,9 @@ Neovim keys stay as they are.
   getting another model.
 - `localai studio mode studio` uses only the Mac (requests fail when it's away: good for checking
   that you really get the big model), `mode local` only the laptop, `mode auto` both (default).
+- `localai studio models` lists what the Mac has loaded behind each alias and writes these real names
+  into OpenCode's `/models`; the service also does it every minute, so after `./install.sh mode nano`
+  on the Mac the new name shows up by itself (OpenCode re-reads its config). `STUDIO_MODELS_SECONDS=0` in `localai.conf` stops that;
 - `localai studio off` goes back to this laptop only (OpenCode straight to the router again;
   `localai-studio` keeps running as a plain pass-through, so a config written while it was on
   still works); `localai studio on` returns.
