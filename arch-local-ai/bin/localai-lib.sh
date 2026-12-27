@@ -1,6 +1,12 @@
 # shellcheck shell=bash
 # Shared helpers for localai, localai-fim, localai-router and install.sh.
 
+# macOS: launchd, bash and GNU tools from MacPorts (localai-darwin.sh)
+if [ "$(uname -s)" = Darwin ]; then
+  # shellcheck source=localai-darwin.sh
+  . "$(dirname "${BASH_SOURCE[0]}")/localai-darwin.sh"
+fi
+
 LOCALAI_CONF="${LOCALAI_CONF:-$HOME/.config/localai/localai.conf}"
 LOCALAI_TEMPLATE="${LOCALAI_TEMPLATE:-$HOME/.config/localai/models.ini.in}"
 
@@ -234,7 +240,11 @@ sampling_lines() {
 # sampling_build SETTINGS: the llama.cpp build the profile needs (empty: any)
 sampling_build() { local w; for w in $1; do case "$w" in build=*) echo "${w#build=}" ;; esac; done; }
 
-llama_build() { llama-server --version 2>&1 | sed -n 's/^version: \([0-9]*\).*/\1/p' | head -n1; }
+# "version: 8123 (…)" before llama.cpp 1.0, "version: 1.2.0 (build 13368, commit …)" since then
+llama_build() {
+  llama-server --version 2>&1 |
+    sed -n -e 's/^version: .*(build \([0-9][0-9]*\).*/\1/p' -e 's/^version: \([0-9][0-9]*\) .*/\1/p' | head -n1
+}
 
 health() { # health PORT -> 0 when /health answers 200
   [ "$(curl -s -o /dev/null -w '%{http_code}' --max-time 2 "http://127.0.0.1:$1/health" 2>/dev/null)" = 200 ]

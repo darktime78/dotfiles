@@ -34,6 +34,7 @@
 #   localai studio on|off         switch it on / back to this laptop only
 #   localai studio mode auto|studio|local   auto: Mac first, local when away (default)
 #   localai studio test           one short request through it, says who answered
+#   (macOS, an Intel MacBook: the same commands; the models run on the CPU, no gpu command)
 #   localai chat                  open the browser chat UI
 #   localai uninstall [--purge|--yes|--dry-run|--packages]   remove everything install.sh set up
 set -euo pipefail
@@ -60,7 +61,7 @@ cmd_start() {
     battery)
       sc stop "$FIM" 2>/dev/null || true
       sc start "$ROUTER" "$SOCK"
-      info "battery mode: autocomplete off, agent/chat on (MX350 idle)"
+      info "battery mode: autocomplete off, agent/chat on"
       ;;
     *) die "usage: localai start [dev|battery]" ;;
   esac
@@ -74,12 +75,15 @@ cmd_status() {
     if health "$p"; then h="ok  http://127.0.0.1:$p"; else h="-"; fi
     printf '%-22s %-9s %s\n' "${s%.service}" "$(state "$s")" "$h"
   done
+  # the sockets are for the Docker containers on Linux
+  if [ -z "${LOCALAI_DARWIN:-}" ]; then
   local sock_h="-"
   [ -S "$LLM_SOCKET" ] && sock_h="$LLM_SOCKET"
   printf '%-22s %-9s %s\n' "${SOCK%.service}" "$(state "$SOCK")" "$sock_h"
   local ctl_h="-"
   [ -S "$CTL_SOCKET" ] && ctl_h="$CTL_SOCKET"
   printf '%-22s %-9s %s\n' "${CTL%.service}" "$(state "$CTL")" "$ctl_h"
+  fi
   if [ "$STUDIO_ENABLED" = 1 ]; then
     printf '%-22s %-9s %s\n' "${STUDIO%.service}" "$(state "$STUDIO")" "$(studio_where)"
   fi
@@ -112,6 +116,7 @@ cmd_load() {
 
 cmd_devices() {
   need llama-server llama-cpp
+  if [ -n "${LOCALAI_DARWIN:-}" ]; then info "macOS: the models run on the CPU"; return 0; fi
   local out
   out="$(vk_devices)"
   if [ -z "$out" ]; then
@@ -243,6 +248,7 @@ cmd_doctor() {
 }
 
 cmd_gpu() {
+  [ -z "${LOCALAI_DARWIN:-}" ] || die "this Mac runs the models on the CPU (localai doctor)"
   case "${1:-}" in
     "")
       echo "autocomplete: FIM_DEVICE=$FIM_DEVICE -> $(resolve_device "$FIM_DEVICE")"
@@ -294,7 +300,7 @@ cmd_pull() {
   need jq
   need curl
   local role got var
-  for role in fim fim_cpu agent chat; do
+  for role in ${PULL_ROLES:-fim fim_cpu agent chat}; do
     var="$(role_var "$role")"
     if got="$(pull_role "$role")"; then
       if [ "$got" != "${!var}" ]; then
@@ -466,8 +472,11 @@ hf_get() {
   hf_download "$repo" "${line%%$'\t'*}"
 }
 
-ram_bytes() { awk '/^MemTotal:/ { print $2 * 1024 }' /proc/meminfo; }
-vram_bytes() { nvidia-smi --query-gpu=memory.total --format=csv,noheader,nounits 2>/dev/null | head -n1 | awk '{ print $1 * 1048576 }'; }
+[ -n "${LOCALAI_DARWIN:-}" ] || ram_bytes() { awk '/^MemTotal:/ { print $2 * 1024 }' /proc/meminfo; }
+vram_bytes() { # nothing (and no error) without an NVIDIA card
+  command -v nvidia-smi >/dev/null 2>&1 || return 0
+  nvidia-smi --query-gpu=memory.total --format=csv,noheader,nounits 2>/dev/null | head -n1 | awk '{ print $1 * 1048576 }'
+}
 
 fit_hint() { # fit_hint SIZE -> "fits the MX350" / "RAM ok" / "too big"
   local size="$1" ram vram
@@ -678,7 +687,7 @@ cmd_studio() {
       set_conf STUDIO_ENABLED 1
       STUDIO_URL="$url" STUDIO_ENABLED=1
       studio_apply
-      info "OpenCode and claude-local: Mac Studio first, this laptop when it is away. Autocomplete stays on the MX350."
+      info "OpenCode and claude-local: Mac Studio first, this laptop when it is away. Autocomplete stays on this laptop."
       ;;
     on | off)
       if [ "$sub" = on ]; then
@@ -958,7 +967,7 @@ case "${1:-status}" in
   models) cmd_models ;;
   load | unload) cmd_load "$1" "${2:-}" ;;
   devices) cmd_devices ;;
-  doctor) cmd_doctor ;;
+  doctor) if [ -n "${LOCALAI_DARWIN:-}" ]; then cmd_doctor_darwin; else cmd_doctor; fi ;;
   gpu) cmd_gpu "${2:-}" ;;
   bench) cmd_bench "${2:-agent}" ;;
   pull) cmd_pull ;;
