@@ -72,6 +72,15 @@ seg aiserver right OLIVE
 sketchybar --set aiserver icon="$ICON_STUDIO" update_freq=30 script="$PLUGINS/aiserver.sh" \
 	click_script="open https://localhost" --subscribe aiserver system_woke
 
+# local models (arch-local-ai on an Intel MacBook): the same three buttons as on Linux.
+# Hidden elsewhere. Bright: running, or the Mac Studio answers. Click: on / off.
+for s in studio router fim; do
+	icon=ICON_$(echo "$s" | tr '[:lower:]' '[:upper:]')
+	seg "localai_$s" right OLIVE
+	sketchybar --set "localai_$s" icon="${!icon}" update_freq=60 script="$PLUGINS/localai.sh" \
+		click_script="NAME=localai_$s $PLUGINS/localai.sh toggle" --subscribe "localai_$s" system_woke
+done
+
 seg disk right GREY
 sketchybar --set disk icon="$ICON_DISK" update_freq=120 script="$PLUGINS/disk.sh"
 

@@ -15,6 +15,7 @@ cd ~/.dotfiles
 ./install.sh --profile i3        # Linux: i3 + polybar instead (same look and keys)
 ./install.sh --profile terminal  # only zsh, tmux, vim / nvim, git (servers, WSL)
 ./install.sh --profile mac-studio  # macOS on the Mac Studio AI server (mac-studio-ai-server)
+./install.sh --profile macbook     # Intel MacBook, macOS 13+ (the default there): below
 ```
 
 On macOS a menu picks the parts, the first time (again: `--select`; remembered in
@@ -223,6 +224,33 @@ localai uninstall                       # removes what it installed
 
 Everything else: [arch-local-ai/README.md](arch-local-ai/README.md). With a Mac Studio at
 home: [Laptop and Mac Studio together](#laptop-and-mac-studio-together).
+
+## Intel MacBook (macOS 13+)
+
+`./install.sh` on an Intel Mac takes the profile `macbook`: the same as the Arch laptop, with
+local models and the Mac Studio when it answers. Tuned for an i7-10xx with 16 GB.
+
+| | Arch laptop | Intel MacBook |
+|---|---|---|
+| packages | pacman | MacPorts. Homebrew stopped building Intel packages in 2026 |
+| desktop | sway / i3 | AeroSpace, SketchyBar, Ghostty (no window borders) |
+| llama.cpp | Vulkan on the MX350 + CPU | CPU only, built on the Mac for its own CPU (`+native`, AVX-512) |
+| autocomplete | Qwen2.5-Coder 1.5B on the MX350 | Qwen2.5-Coder 0.5B on the CPU |
+| agents, chat | Qwen3.5 4B, 9B | the same |
+| services | systemd | launchd (`com.localai.*`, logs in `~/Library/Logs/localai`) |
+| bar buttons | FIM, Router, Mac | the same three in SketchyBar |
+| Claude Code offline in Docker (`claude-local`) | yes | no: Docker Desktop cannot pass the socket in |
+
+```sh
+xcode-select --install                     # Apple's compiler, git: wait for the window to finish
+git clone git@github.com:darktime78/dotfiles.git ~/.dotfiles
+~/.dotfiles/install.sh                     # MacPorts too; builds llama.cpp, downloads ~9 GB of models
+localai doctor
+# with the Mac Studio (its LAPTOP_IPS has this MacBook, ./install.sh key laptop-macbook there):
+~/mac-studio-ai-server/clients/linux/setup-client.sh 192.168.1.20 sk-… alex
+```
+
+Without the models: `--without ai`. On battery: `localai start battery` (no autocomplete).
 
 ## Laptop and Mac Studio together
 

@@ -1,0 +1,15 @@
+# Intel Mac, part "dev": what Neovim's :Deps asks for. Same as Brewfile.dev.
+cmake
+ninja
+ccache
+gtest
+gcovr
+go
+clang-22       # clang++ with libFuzzer, clang-format, clang-tidy
+lldb-22        # lldb-dap: the Command Line Tools of macOS 13 have none
+tree-sitter-cli
+python313
+lazygit
+opencode
+gh
+git-lfs

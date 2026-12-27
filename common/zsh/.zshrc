@@ -5,6 +5,7 @@ is_darwin=0
 # ------------------------------------------------------------------ PATH
 [[ -x /opt/homebrew/bin/brew ]] && eval "$(/opt/homebrew/bin/brew shellenv)"
 typeset -U path
+[[ -x /opt/local/bin/port ]] && path=(/opt/local/bin /opt/local/sbin $path) # MacPorts (Intel Mac)
 path=("$HOME/.local/bin" $path "$HOME/go/bin")
 
 # ------------------------------------------------------------------ oh-my-zsh

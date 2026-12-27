@@ -6,14 +6,18 @@
 #   ./install.sh --profile i3         i3 + polybar (X11), the same look and keys as sway
 #   ./install.sh --profile terminal   only zsh, tmux, vim / nvim, git (servers, WSL)
 #   ./install.sh --profile mac-studio macOS on the Mac Studio AI server (mac-studio-ai-server)
+#   ./install.sh --profile macbook    Intel MacBook, macOS 13+: like the Arch laptop, with
+#                                     local models (arch-local-ai) and the Mac Studio.
+#                                     Default on Intel. Packages from MacPorts, not Homebrew
 #
 # macOS: a menu picks the parts (the first time, or with --select; remembered in
 # ~/.config/dotfiles/macos):
 #   desktop    AeroSpace, SketchyBar, borders, Ghostty, Nerd Font, Zed
 #   dev        C/C++ (cmake, ninja, ccache, googletest, gcovr), LLVM, Python, lazygit, gh, OpenCode
 #   defaults   macOS settings: keyboard, Finder, Dock, screenshots, trackpad (macos-defaults)
+#   ai         Intel only: local models like on the Arch laptop (arch-local-ai, ~9 GB)
 #   app:NAME   one app from install/packages/Brewfile.apps (iterm2, docker-desktop, firefox, ...)
-# Profile macos: desktop dev defaults. mac-studio: the same + app:docker-desktop. terminal: none.
+# Profile macos: desktop dev defaults. macbook: the same + ai. mac-studio: the same + app:docker-desktop. terminal: none.
 #
 # Options
 #   --os arch|ubuntu|macos   don't detect the system
@@ -89,16 +93,19 @@ fi
 case $OS in arch | ubuntu | macos) ;; *) die "--os: arch, ubuntu or macos" ;; esac
 
 MAC_CONF=$HOME/.config/dotfiles/macos # macOS: profile=... and parts=...
+MAC_ARCH=$(uname -m) # x86_64: Intel. Homebrew builds no Intel packages since 2026: MacPorts
 mac_saved() { sed -n "s/^$1=//p" "$MAC_CONF" 2>/dev/null | tail -n1; }
 if [[ -z $PROFILE ]]; then
-	if [[ $OS == macos ]]; then PROFILE=$(mac_saved profile); PROFILE=${PROFILE:-macos}
+	if [[ $OS == macos ]]; then PROFILE=$(mac_saved profile)
+		if [[ -z $PROFILE ]]; then [[ $MAC_ARCH == x86_64 ]] && PROFILE=macbook || PROFILE=macos; fi
 	elif [[ -r $HOME/.config/dotfiles/profile ]]; then PROFILE=$(cat "$HOME/.config/dotfiles/profile")
 	else PROFILE=wayland; fi
 fi
 case $OS:$PROFILE in
-macos:macos | macos:mac-studio | macos:terminal | arch:wayland | arch:i3 | arch:terminal | ubuntu:wayland | ubuntu:i3 | ubuntu:terminal) ;;
-*) die "profile $PROFILE does not work on $OS (Linux: wayland, i3, terminal; macOS: macos, mac-studio, terminal)" ;;
+macos:macos | macos:mac-studio | macos:macbook | macos:terminal | arch:wayland | arch:i3 | arch:terminal | ubuntu:wayland | ubuntu:i3 | ubuntu:terminal) ;;
+*) die "profile $PROFILE does not work on $OS (Linux: wayland, i3, terminal; macOS: macos, mac-studio, macbook, terminal)" ;;
 esac
+[[ $PROFILE == macbook && $MAC_ARCH != x86_64 ]] && die "profile macbook is for Intel Macs (this one: macos or mac-studio)"
 
 # ---------------------------------------------------------------- macOS parts (menu)
 APPS_FILE=$REPO/install/packages/Brewfile.apps
@@ -111,6 +118,7 @@ app_what() { sed -n "s/^cask \"$1\"[^#]*# *//p" "$APPS_FILE"; }
 part_ok() {
 	case $1 in
 	desktop | dev | defaults) return 0 ;;
+	ai) [[ $MAC_ARCH == x86_64 ]] ;;
 	app:*) app_names | grep -qx "${1#app:}" ;;
 	*) return 1 ;;
 	esac
@@ -119,6 +127,7 @@ part_what() {
 	case $1 in
 	desktop) echo "AeroSpace, SketchyBar, borders, Ghostty, Nerd Font, Zed" ;;
 	dev) echo "C/C++, LLVM (libFuzzer), Python, lazygit, gh, git-lfs, OpenCode" ;;
+	ai) echo "local models: Qwen for agents, chat, autocomplete (~9 GB), Mac Studio when it is on" ;;
 	defaults) echo "macOS settings: keyboard, Finder, Dock, screenshots, trackpad (undo: macos-defaults restore)" ;;
 	app:*) app_what "${1#app:}" ;;
 	esac
@@ -126,6 +135,7 @@ part_what() {
 choose_parts() { # numbered list, numbers toggle, Enter keeps
 	local all p i ans n
 	all="desktop dev defaults"
+	[[ $MAC_ARCH == x86_64 ]] && all="$all ai"
 	for p in $(app_names); do all="$all app:$p"; done
 	while :; do
 		printf '\n    macOS, profile %s: what to set up (numbers switch, Enter: go on)\n' "$PROFILE"
@@ -150,6 +160,7 @@ choose_parts() { # numbered list, numbers toggle, Enter keeps
 if [[ $OS == macos ]]; then
 	case $PROFILE in
 	macos) DEFAULT_PARTS="desktop dev defaults" ;;
+	macbook) DEFAULT_PARTS="desktop dev defaults ai" ;;
 	mac-studio) DEFAULT_PARTS="desktop dev defaults app:docker-desktop" ;;
 	*) DEFAULT_PARTS="" ;;
 	esac
@@ -159,8 +170,8 @@ if [[ $OS == macos ]]; then
 	else
 		PARTS=$DEFAULT_PARTS
 	fi
-	for p in ${WITH//,/ }; do part_ok "$p" || die "--with $p: desktop, dev, defaults or app:NAME ($(app_names | tr '\n' ' '))"; add_part "$p"; done
-	for p in ${WITHOUT//,/ }; do part_ok "$p" || die "--without $p: desktop, dev, defaults or app:NAME"; del_part "$p"; done
+	for p in ${WITH//,/ }; do part_ok "$p" || die "--with $p: desktop, dev, defaults, ai (Intel) or app:NAME ($(app_names | tr '\n' ' '))"; add_part "$p"; done
+	for p in ${WITHOUT//,/ }; do part_ok "$p" || die "--without $p: desktop, dev, defaults, ai (Intel) or app:NAME"; del_part "$p"; done
 	if ((SELECT)) || { ((!saved)) && [[ -z $WITH$WITHOUT ]]; }; then
 		if ((!YES)) && [[ -t 0 ]]; then choose_parts; fi
 	fi
@@ -421,12 +432,96 @@ fonts_download() {
 	rm -rf "$tmp"
 }
 
+# ---- Intel Macs: MacPorts (still builds Intel packages) + the makers' own downloads
+MACPORTS_VERSION=2.12.7 # the first install; `port selfupdate` keeps it current
+GHOSTTY_VERSION=1.4.0   # supports macOS 13; a later release will not
+AEROSPACE_VERSION=v0.23.0-Beta
+
+macports_bootstrap() {
+	PATH="/opt/local/bin:/opt/local/sbin:$PATH"
+	have port && return 0
+	local ver name pkg
+	ver=$(sw_vers -productVersion)
+	case ${ver%%.*} in
+	13) name=13-Ventura ;; 14) name=14-Sonoma ;; 15) name=15-Sequoia ;; 26) name=26-Tahoe ;;
+	*) die "install MacPorts for macOS $ver by hand, then run this again: https://www.macports.org/install.php" ;;
+	esac
+	pkg=$(mktemp -d "${TMPDIR:-/tmp}/macports.XXXXXX")/MacPorts-$MACPORTS_VERSION-$name.pkg
+	info "MacPorts $MACPORTS_VERSION ($name)"
+	run curl -fL --progress-bar -o "$pkg" "https://github.com/macports/macports-base/releases/download/v$MACPORTS_VERSION/${pkg##*/}" ||
+		die "MacPorts: download failed (https://www.macports.org/install.php)"
+	((DRY)) || pkgutil --check-signature "$pkg" >/dev/null || die "MacPorts: the installer's signature is not valid, not installing it"
+	run sudo installer -pkg "$pkg" -target / || die "MacPorts did not install"
+	rm -rf "${pkg%/*}"
+}
+
+# mac_app NAME.app URL: a signed app from its maker into /Applications (dmg or zip)
+mac_app() {
+	local app=$1 url=$2 tmp src mnt=""
+	if [[ -d /Applications/$app ]]; then info "$app is already there"; return 0; fi
+	info "$app: ${url##*/}"
+	((DRY)) && { printf '    [dry-run] install %s\n' "$url"; return 0; }
+	tmp=$(mktemp -d "${TMPDIR:-/tmp}/app.XXXXXX")
+	if ! curl -fL --progress-bar -o "$tmp/file" "$url"; then
+		warn "$app: download failed: $url"; rm -rf "$tmp"; return 0
+	fi
+	case $url in
+	*.dmg) mnt=$tmp/mnt; mkdir "$mnt"; hdiutil attach -quiet -nobrowse -readonly -mountpoint "$mnt" "$tmp/file" || mnt="" ;;
+	*) ditto -x -k "$tmp/file" "$tmp/x" ;;
+	esac
+	src=$(find "$tmp" -maxdepth 4 -name "$app" -type d 2>/dev/null | head -n1)
+	if [[ -n $src ]] && codesign --verify --deep "$src" 2>/dev/null; then
+		ditto "$src" "/Applications/$app" || warn "$app: could not copy to /Applications"
+		# AeroSpace: its command line tool is next to the app
+		[[ -x ${src%/*}/bin/aerospace ]] && mkdir -p "$HOME/.local/bin" && install -m 755 "${src%/*}/bin/aerospace" "$HOME/.local/bin/aerospace"
+	else
+		warn "$app: not in the download or its signature is broken, not installed: $url"
+	fi
+	[[ -n $mnt ]] && hdiutil detach -quiet "$mnt"
+	rm -rf "$tmp"
+	return 0
+}
+
+packages_macports() {
+	local d=$REPO/install/packages list p tmp
+	macports_bootstrap
+	info "parts: ${PARTS:-base only} (change: ./install.sh --select)"
+	run sudo port selfupdate || warn "port selfupdate failed"
+	list=$(read_list "$d/macports.txt")
+	has_part desktop && list="$list $(read_list "$d/macports-desktop.txt")"
+	has_part dev && list="$list $(read_list "$d/macports-dev.txt")"
+	# one at a time: a port that fails does not stop the others
+	for p in $list; do
+		((DRY)) || ! port -q installed "$p" 2>/dev/null | grep '(active)' >/dev/null || continue
+		run sudo port -N install "$p" || warn "port install $p failed"
+	done
+	if has_part desktop; then
+		mac_app AeroSpace.app "https://github.com/nikitabobko/AeroSpace/releases/download/$AEROSPACE_VERSION/AeroSpace-$AEROSPACE_VERSION.zip"
+		mac_app Ghostty.app "https://release.files.ghostty.org/$GHOSTTY_VERSION/Ghostty.dmg"
+		if ! ls "$HOME"/Library/Fonts/HackNerdFont* >/dev/null 2>&1; then
+			info "Hack Nerd Font -> ~/Library/Fonts"
+			if ((!DRY)); then
+				tmp=$(mktemp -d "${TMPDIR:-/tmp}/font.XXXXXX")
+				mkdir -p "$HOME/Library/Fonts"
+				{ curl -fsSL -o "$tmp/Hack.tar.xz" https://github.com/ryanoasis/nerd-fonts/releases/latest/download/Hack.tar.xz &&
+					tar -xJf "$tmp/Hack.tar.xz" -C "$tmp" && cp "$tmp"/*.ttf "$HOME/Library/Fonts/"; } || warn "Hack Nerd Font: download failed"
+				rm -rf "$tmp"
+			fi
+		fi
+	fi
+	for p in $PARTS; do
+		[[ $p == app:* ]] && warn "$p: on an Intel Mac download it from its maker: $(app_what "${p#app:}")"
+	done
+	return 0
+}
+
 packages_macos() {
 	# clang, swift, git, make, lldb: Apple's Command Line Tools (or Xcode); Homebrew needs them too
 	if ! xcode-select -p >/dev/null 2>&1; then
 		xcode-select --install 2>/dev/null || true
 		die "install Apple's Command Line Tools in the window that opened (clang, swift, git), then run ./install.sh again"
 	fi
+	if [[ $MAC_ARCH == x86_64 ]]; then packages_macports; return; fi
 	if ! have brew; then
 		[[ -x /opt/homebrew/bin/brew ]] && eval "$(/opt/homebrew/bin/brew shellenv)"
 	fi
@@ -623,6 +718,17 @@ macos_extras() {
 	if has_part desktop; then
 		info "start AeroSpace (it starts SketchyBar and the borders): open -a AeroSpace"
 		has_part defaults || info "AeroSpace wants: System Settings > Desktop & Dock > \"Displays have separate Spaces\" off, menu bar hidden (or: --with defaults)"
+	fi
+	if has_part ai; then
+		local ai_opt="--yes"
+		((LINKS_ONLY)) && ai_opt="$ai_opt --files"
+		((DRY)) && ai_opt="$ai_opt --dry-run"
+		# --links-only runs after every git pull: refresh the scripts, only where it is installed
+		if ((!LINKS_ONLY)) || [[ -e $HOME/.local/bin/localai-darwin.sh ]]; then
+			# shellcheck disable=SC2086
+			"$REPO/arch-local-ai/install.sh" $ai_opt || warn "local models: $REPO/arch-local-ai/install.sh shows what is wrong"
+		fi
+		info "Mac Studio: localai studio setup http://MAC-STUDIO-IP:4000   (key there: ./install.sh key laptop-macbook)"
 	fi
 	if [[ $PROFILE == mac-studio ]]; then
 		info "AI server next: git clone git@github.com:darktime78/mac-studio-ai-server.git ~/mac-studio-ai-server"

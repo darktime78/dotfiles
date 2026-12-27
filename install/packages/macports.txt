@@ -1,0 +1,13 @@
+# Intel Mac (profile macbook, terminal): MacPorts, the base. Same as Brewfile.
+git
+neovim
+vim
+tmux
+jq
+ripgrep
+fd
+fzf
+htop
+wget
+bash
+yubikey-manager

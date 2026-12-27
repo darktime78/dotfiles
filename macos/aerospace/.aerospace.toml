@@ -24,6 +24,13 @@ on-focused-monitor-changed = ['move-mouse monitor-lazy-center']
 # like "focus_follows_mouse no": the mouse never changes the focus
 automatically-unhide-macos-hidden-apps = false
 
+# where AeroSpace finds sketchybar, borders and its own aerospace command: Homebrew on Apple
+# silicon, MacPorts and ~/.local/bin on Intel
+[exec]
+inherit-env-vars = true
+[exec.env-vars]
+PATH = '/opt/homebrew/bin:/opt/homebrew/sbin:/opt/local/bin:/opt/local/sbin:${HOME}/.local/bin:${PATH}'
+
 [key-mapping]
 preset = 'qwerty'
 
