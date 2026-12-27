@@ -11,6 +11,9 @@
 # Fast: tmux runs it once per status-interval; /proc and /sys are read with bash builtins,
 # df and ip run at most every 30 and 10 s (cached in $XDG_RUNTIME_DIR). The interface is the
 # one traffic to the internet takes (with a VPN up: the VPN's).
+# macOS (Mac Studio, MacBook; bash 3.2 there): the same block from sysctl, vm_stat (memory
+# as Activity Monitor counts "Memory Used": app + wired + compressed), ps (CPU %; busy cores
+# = cores' worth of work, CPU time summed over all processes), route / ifconfig / netstat.
 # Output: tmux styles from the status bar's background into the clock's segment.
 #
 # Saving resources: on the desktop the bar (waybar / polybar) shows all of this, so while one
@@ -18,7 +21,11 @@
 # SSH (then the status line is the only place to see it). Checked every 10 s.
 #   tmux set-environment -g TMUX_SYSSTAT always   always show it   (never: never; auto: default)
 
+# numbers from ps / vm_stat / df with a dot and no grouping, whatever the language
+export LC_ALL=C
+
 BUSY=${TMUX_SYSSTAT_BUSY:-50}
+UNITS=(B K M G T P)
 STATE=${XDG_RUNTIME_DIR:-/tmp}/tmux-sysstat-$UID
 SEP=$'\xee\x82\xb2' THIN=$'\xee\x82\xb3' # powerline arrows, as UTF-8 bytes (any bash)
 BAR=232 B1=234 B2=236 B3=235 NEXT=237 # backgrounds: status bar, stats, IP, traffic, clock
@@ -35,14 +42,14 @@ colour() { # PERCENT -> C
 
 # bytes -> "512M", "1.2G", "476G"
 human() {
-	local v=$1 u=B units=(B K M G T P) i=0
-	while ((v >= 1024 * 1000 && i < 5)); do v=$((v / 1024)); ((i++)); done
+	local v=$1 i=0
+	while ((v >= 1024 * 1000 && i < 5)); do v=$((v / 1024)); i=$((i + 1)); done
 	if ((v >= 1000 && i < 5)); then
-		v=$((v * 10 / 1024)); ((i++))
-		if ((v < 100)); then H="$((v / 10)).$((v % 10))${units[i]}"; return; fi
+		v=$((v * 10 / 1024)); i=$((i + 1))
+		if ((v < 100)); then H="$((v / 10)).$((v % 10))${UNITS[i]}"; return; fi
 		v=$((v / 10))
 	fi
-	H="$v${units[i]}"
+	H="$v${UNITS[i]}"
 }
 # used/all with one unit when both have it: "5.2/31G", else "980M/1.0T"
 pair() {
@@ -97,7 +104,31 @@ add_stat() { # TEXT (already coloured)
 first=""
 new_state=""
 
-if [[ -r /proc/stat ]]; then
+# the interface segment and the traffic segment (rates already human-readable)
+add_net() { # DEV IP UP DOWN
+	out+=" #[fg=colour$B2,bg=colour$B1]$SEP#[bg=colour$B2]"
+	if [[ -n $1 ]]; then
+		out+=" #[fg=colour$DIM]$1 #[fg=colour$TXT]${2:--}"
+	else
+		out+=" #[fg=colour$DIM]offline"
+	fi
+	out+=" #[fg=colour$B3,bg=colour$B2]$SEP#[bg=colour$B3]"
+	out+=" #[fg=colour$DIM]↑#[fg=colour$TXT]$3 #[fg=colour$DIM]↓#[fg=colour$TXT]$4"
+	out+=" #[fg=colour$NEXT,bg=colour$B3]$SEP"
+}
+# bytes per second from two counter readings MS milliseconds apart -> UP DOWN
+rates() { # TX0 RX0 TX1 RX1 MS
+	if (($5 > 0 && $3 >= $1 && $4 >= $2)); then
+		human $((($3 - $1) * 1000 / $5)); UP=$H
+		human $((($4 - $2) * 1000 / $5)); DOWN=$H
+	else
+		UP=0B DOWN=0B
+	fi
+}
+
+OS=${TMUX_SYSSTAT_OS:-$OSTYPE}
+
+if [[ $OS != darwin* && -r /proc/stat ]]; then
 	# milliseconds now (bash 5), the previous run: time, rx, tx, interface, "cpuN total idle"
 	now=${EPOCHREALTIME:-$NOW_S.000000}
 	NOW_MS=$((${now%.*} * 1000 + 10#${now#*.} / 1000))
@@ -106,9 +137,12 @@ if [[ -r /proc/stat ]]; then
 	if [[ -r $STATE ]]; then
 		{
 			read -r P_MS P_RX P_TX P_DEV
-			while read -r n t i; do P_TOT[$n]=$t P_IDLE[$n]=$i; done
+			while read -r n t i; do
+				[[ $t =~ ^[0-9]+$ && $i =~ ^[0-9]+$ ]] && P_TOT[$n]=$t P_IDLE[$n]=$i
+			done
 		} <"$STATE"
 	fi
+	[[ $P_MS =~ ^[0-9]+$ && $P_RX =~ ^[0-9]+$ && $P_TX =~ ^[0-9]+$ ]] || P_MS=0 P_RX=0 P_TX=0
 
 	# ---- disk: the filesystem of your home
 	cached df 30 last df -Pk -- "$HOME"
@@ -170,47 +204,118 @@ if [[ -r /proc/stat ]]; then
 			[[ $dest == 00000000 && $mask == 00000000 ]] && { dev=$d; break; }
 		done </proc/net/route
 	fi
-	out+=" #[fg=colour$B2,bg=colour$B1]$SEP#[bg=colour$B2]"
-	if [[ -n $dev ]]; then
-		out+=" #[fg=colour$DIM]$dev #[fg=colour$TXT]${ip:--}"
-	else
-		out+=" #[fg=colour$DIM]offline"
-	fi
-
 	# ---- traffic per second on that interface
 	rx=0 tx=0
 	if [[ -n $dev && -r /sys/class/net/$dev/statistics/rx_bytes ]]; then
 		read -r rx </sys/class/net/"$dev"/statistics/rx_bytes
 		read -r tx </sys/class/net/"$dev"/statistics/tx_bytes
 	fi
-	out+=" #[fg=colour$B3,bg=colour$B2]$SEP#[bg=colour$B3]"
-	dms=$((NOW_MS - P_MS))
-	if [[ $dev == "$P_DEV" ]] && ((P_MS > 0 && dms > 0 && rx >= P_RX && tx >= P_TX)); then
-		human $(((tx - P_TX) * 1000 / dms)); up=$H
-		human $(((rx - P_RX) * 1000 / dms)); down=$H
+	if [[ $dev == "$P_DEV" ]] && ((P_MS > 0)); then
+		rates "$P_TX" "$P_RX" "$tx" "$rx" $((NOW_MS - P_MS))
 	else
-		up=0B down=0B
+		UP=0B DOWN=0B
 	fi
-	out+=" #[fg=colour$DIM]↑#[fg=colour$TXT]$up #[fg=colour$DIM]↓#[fg=colour$TXT]$down"
+	add_net "$dev" "$ip" "$UP" "$DOWN"
 
 	printf '%s %s %s %s\n%s' "$NOW_MS" "$rx" "$tx" "$dev" "$new_state" >"$STATE.$$" && mv -f "$STATE.$$" "$STATE"
-	out+=" #[fg=colour$NEXT,bg=colour$B3]$SEP"
+elif [[ $OS == darwin* ]]; then
+	# ---- macOS: bash 3.2 (no associative arrays, no EPOCHREALTIME); the previous run:
+	# time (s), rx, tx, interface
+	P_S=0 P_RX=0 P_TX=0 P_DEV=""
+	[[ -r $STATE ]] && read -r P_S P_RX P_TX P_DEV <"$STATE"
+	[[ $P_S =~ ^[0-9]+$ && $P_RX =~ ^[0-9]+$ && $P_TX =~ ^[0-9]+$ ]] || P_S=0 P_RX=0 P_TX=0
+
+	# disk: APFS volumes share their container, so used = size - available (as Finder shows)
+	cached df 30 last df -Pk -- "$HOME"
+	read -r _ size used avail _ <<<"$R"
+	if [[ $size =~ ^[0-9]+$ && $avail =~ ^[0-9]+$ ]] && ((size > 0)); then
+		used=$((size - avail))
+		colour $((used * 100 / size)); pair $((used * 1024)) $((size * 1024))
+		add_stat "#[fg=colour$C]$H"
+	fi
+
+	# RAM: Activity Monitor's "Memory Used" = app memory (anonymous - purgeable) + wired +
+	# compressed; older macOS without "Anonymous pages": active + wired + compressed
+	cached memsize 3600 first sysctl -n hw.memsize
+	total=${R:-0}
+	pagesize=4096 wired=0 active=0 comp=0 anon="" purg=0
+	while IFS= read -r line; do
+		# first line: "Mach Virtual Memory Statistics: (page size of 16384 bytes)"
+		if [[ $line == *"page size of "* ]]; then
+			pagesize=${line##*page size of }; pagesize=${pagesize%% *}
+			continue
+		fi
+		k=${line%%:*} v=${line#*:}
+		v=${v//[ .]/}
+		case $k in
+		"Pages wired down") wired=$v ;;
+		"Pages active") active=$v ;;
+		"Pages occupied by compressor") comp=$v ;;
+		"Anonymous pages") anon=$v ;;
+		"Pages purgeable") purg=$v ;;
+		esac
+	done <<<"$(vm_stat 2>/dev/null)"
+	[[ $pagesize =~ ^[0-9]+$ ]] || pagesize=4096
+	if [[ $total =~ ^[0-9]+$ ]] && ((total > 0)); then
+		if [[ -n $anon ]]; then app=$((anon - purg)); else app=$active; fi
+		((app < 0)) && app=0
+		mem=$(((app + wired + comp) * pagesize))
+		((mem > total)) && mem=$total
+		colour $((mem * 100 / total)); pair "$mem" "$total"
+		add_stat "#[fg=colour$C]$H"
+	fi
+
+	# load (1 min), coloured per core
+	cached ncpu 3600 first sysctl -n hw.ncpu
+	cores=${R:-1}
+	[[ $cores =~ ^[0-9]+$ ]] && ((cores > 0)) || cores=1
+	read -r _ load _ <<<"$(sysctl -n vm.loadavg 2>/dev/null)"
+	if [[ $load =~ ^[0-9]+\.[0-9]+$ ]]; then
+		l=${load%.*}${load#*.}
+		colour $((10#$l / cores))
+		add_stat "#[fg=colour$C]$load"
+	fi
+
+	# CPU: %CPU of every process summed (100 = one core): % of all cores, busy cores = that
+	# many cores' worth of work
+	sum=$(ps -A -o %cpu= 2>/dev/null | awk '{ s += $1 } END { printf "%d", s + 0.5 }')
+	sum=${sum:-0}
+	cpu=$((sum / cores)) busy=$(((sum + 50) / 100))
+	((cpu > 100)) && cpu=100
+	((busy > cores)) && busy=$cores
+	colour "$cpu"; c1=$C
+	colour $((busy * 100 / cores))
+	add_stat "#[fg=colour$c1]$cpu%#[fg=colour$C] $busy/$cores"
+
+	# interface traffic to the internet takes (a VPN's utun while it is up) and its address
+	cached route 10 first sh -c 'd=$(route -n get 1.1.1.1 2>/dev/null | awk "/interface:/ { print \$2 }")
+		[ -n "$d" ] || d=$(route -n get default 2>/dev/null | awk "/interface:/ { print \$2 }")
+		[ -n "$d" ] && echo "$d $(ifconfig "$d" 2>/dev/null | awk "/inet / { print \$2; exit }")"'
+	read -r dev ip _ <<<"$R"
+
+	# traffic: the interface's byte counters (netstat -ib, its <Link#> line; interfaces
+	# without a MAC address, like utun, have one column less)
+	rx=0 tx=0
+	if [[ -n $dev ]]; then
+		read -r rx tx <<<"$(netstat -ibn -I "$dev" 2>/dev/null | awk '/<Link#/ {
+			if (NF >= 11) print $7, $10; else print $6, $9; exit }')"
+		[[ $rx =~ ^[0-9]+$ && $tx =~ ^[0-9]+$ ]] || rx=0 tx=0
+	fi
+	if [[ $dev == "$P_DEV" ]] && ((P_S > 0)); then
+		rates "$P_TX" "$P_RX" "$tx" "$rx" $(((NOW_S - P_S) * 1000))
+	else
+		UP=0B DOWN=0B
+	fi
+	add_net "$dev" "$ip" "$UP" "$DOWN"
+
+	printf '%s %s %s %s\n' "$NOW_S" "$rx" "$tx" "$dev" >"$STATE.$$" && mv -f "$STATE.$$" "$STATE"
 else
-	# ---- macOS and others (bash 3.2 there): disk, load, cores (no /proc)
+	# ---- other systems: the home disk only
 	cached df 30 last df -Pk -- "$HOME"
 	read -r _ size used _ <<<"$R"
 	if [[ $size =~ ^[0-9]+$ ]] && ((size > 0)); then
 		colour $((used * 100 / size)); pair $((used * 1024)) $((size * 1024))
 		add_stat "#[fg=colour$C]$H"
-	fi
-	cached ncpu 3600 first sysctl -n hw.ncpu
-	cores=${R:-1}
-	cached load 2 first sysctl -n vm.loadavg
-	read -r _ load _ <<<"$R"
-	if [[ -n $load ]]; then
-		l=${load%.*}${load#*.}
-		colour $((10#$l / (cores > 0 ? cores : 1)))
-		add_stat "#[fg=colour$C]$load#[fg=colour$DIM] $cores"
 	fi
 	out+=" #[fg=colour$NEXT,bg=colour$B1]$SEP"
 fi
