@@ -94,7 +94,7 @@ macos/     AeroSpace, SketchyBar
 docker/    images/ (one folder per app) and update.sh
 install/   arch-disk.sh, arch-bootstrap.sh, packages/ (lists per system and profile)
 tools/     make_bars.py, check_parity.py, sync_upstream.py, subrepo.sh
-docs/      keys.md, wine-games.md
+docs/      keys.md, mac-studio.md, wine-games.md
 yubikey/   YubiKey scripts for Arch, macOS, Windows (also its own repository)
 arch-local-ai/  local Qwen for coding (autocomplete, OpenCode, offline Claude Code), own install.sh
            (also its own repository)
@@ -255,6 +255,8 @@ Without the models: `--without ai`. On battery: `localai start battery` (no auto
 
 ## Laptop and Mac Studio together
 
+Step by step, how to use it, checks and fixes: [docs/mac-studio.md](docs/mac-studio.md).
+
 The laptop runs [arch-local-ai](arch-local-ai/README.md); a Mac Studio at home runs
 [mac-studio-ai-server](https://github.com/darktime78/mac-studio-ai-server) (big models in a
 sandbox, Docker services, pf firewall). These dotfiles go on both, and the parts know each other:
@@ -280,7 +282,7 @@ Setup, once:
 xcode-select --install                            # clang, clang++, swift, lldb, git, make
 /bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"
 eval "$(/opt/homebrew/bin/brew shellenv)"
-git clone -b local-ai git@github.com:darktime78/dotfiles.git ~/.dotfiles
+git clone git@github.com:darktime78/dotfiles.git ~/.dotfiles
 ~/.dotfiles/install.sh --profile mac-studio       # menu: desktop, dev, macOS settings, apps (Docker Desktop on)
 git clone git@github.com:darktime78/mac-studio-ai-server.git ~/mac-studio-ai-server
 cd ~/mac-studio-ai-server && ./install.sh all     # the server (its README); Homebrew is already there

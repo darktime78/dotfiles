@@ -426,8 +426,8 @@ Neovim keys stay as they are.
   (its engine stopped, `mode off` on the Mac), goes to the local router straight away: a lost
   Wi-Fi costs one slow answer, not an error.
 - On the way to the Mac the model names are translated (`STUDIO_MAP`): `qwen-agent` → `coder`,
-  `qwen-chat` → `assistant`, `qwen-code` → `coder`. OpenCode keeps its model list, so nothing
-  in its config depends on where the answer comes from.
+  `qwen-chat` → `assistant`, `qwen-code` → `coder`. These entries work wherever the
+  answer comes from.
 - Whatever key a client sent is replaced by the laptop's device key.
 - The other way round, a client that asked for a Mac Studio name (Neovim's `<leader>am` lists
   them: `coder`, `assistant`, `gemma` …) gets the local stand-in while the Mac is away:
@@ -438,7 +438,8 @@ Neovim keys stay as they are.
   that you really get the big model), `mode local` only the laptop, `mode auto` both (default).
 - `localai studio models` lists what the Mac has loaded behind each alias and writes these real names
   into OpenCode's `/models`; the service also does it every minute, so after `./install.sh mode nano`
-  on the Mac the new name shows up by itself (OpenCode re-reads its config). `STUDIO_MODELS_SECONDS=0` in `localai.conf` stops that;
+  on the Mac the new name shows up by itself (OpenCode re-reads its config).
+  `STUDIO_MODELS_SECONDS=0` in `localai.conf` stops that;
 - `localai studio off` goes back to this laptop only (OpenCode straight to the router again;
   `localai-studio` keeps running as a plain pass-through, so a config written while it was on
   still works); `localai studio on` returns.
@@ -452,9 +453,10 @@ Mac's router or back to the local one. The first answer of a session comes in se
 
 ### Context sizes
 
-OpenCode's limits in `opencode.jsonc` stay at the local models' (32K agent, 16K chat), so the same
-session keeps working when it falls back. If you work at home only, raise `limit.context` for
-`qwen-agent` to 131072: Laguna on the Mac takes it, the local 4B would not.
+The `qwen-agent` and `qwen-chat` entries stay at the local models' limits (32K agent, 16K chat), so the
+same session keeps working when it falls back. The Mac's own entries (`coder`, `assistant`) have its
+full context, 128K and 256K: pick them for long sessions at home. While the Mac is away the local
+models answer them too, and a session that outgrew their context fails until it is back.
 
 ### From the `nvim-cpp` container
 
@@ -562,6 +564,9 @@ When Qwen releases a 4B/9B in a newer series, this is the only change needed.
 | Router says it doesn't know a preset key | Your llama.cpp is too old for one of the options: update `llama-cpp`, or delete that line from `~/.config/localai/models.ini.in` |
 | Answers are slow to start | That's prompt reading (see above). Keep the session open; use `/test` and `/build` |
 | Tool calls fail or loop | The 4B model is at its limit: split the task, or use `/test` and `/build`, which need fewer tool calls |
+| `localai studio` says off right after a successful `setup` | `~/.config/localai/localai.conf` was missing or not yours. Update, `sudo chown "$USER"` the file, run `setup` again |
+| No Mac Studio models in OpenCode's `/models` | `localai studio models` prints the reason. A key without `gemma` doesn't show it: make one on the Mac with `./install.sh key NAME coder,assistant,gemma` |
+| `localai studio test`: `answered by: local` | The Mac isn't reachable: its IP, `LAPTOP_IPS` there, a VPN here. The server repository has `clients/linux/check-connection.sh` |
 | `localai` in the container: "control socket missing" | On the host: `systemctl --user enable --now localai-ctl`, then restart the container |
 | `claude-local`: "No model socket" | `localai start`, then `systemctl --user status localai-sock` |
 | `claude-local`: permission denied on docker | Log out and back in after `install.sh --docker` (docker group) |
