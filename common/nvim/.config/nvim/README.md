@@ -67,6 +67,9 @@ brew install neovim git ripgrep fd cmake ninja ccache googletest gcovr clang-for
   tree-sitter-cli python lazygit opencode llvm   # llvm: libFuzzer for <leader>mz (Apple's clang has none)
 ```
 
+Intel Mac: MacPorts instead (`install/packages/macports-dev.txt`; `:Deps install` uses `port`
+there): `clang-22` has libFuzzer, `lldb-22` has lldb-dap, which the tools of macOS 13 lack.
+
 Debugging on macOS: every configuration here (F5, `<leader>md`, `<leader>dA`, fuzz findings) runs
 **lldb-dap** instead of gdb: gdb from Homebrew runs on Apple silicon only after you sign it with a
 certificate of your own. The REPL takes lldb commands (`<leader>dR` = `register read`,

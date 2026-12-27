@@ -42,12 +42,12 @@ function M.build_dir(root)
   return root .. "/build/fuzz"
 end
 
----clang and clang++ that have libFuzzer: Apple's do not, so on macOS Homebrew's LLVM
+---clang and clang++ that have libFuzzer: Apple's do not, so on macOS LLVM from Homebrew or MacPorts
 local function fuzz_cc()
-  local llvm = "/opt/homebrew/opt/llvm/bin/"
   if vim.fn.has("mac") == 1 then
-    if vim.fn.executable(llvm .. "clang++") == 1 then
-      return llvm .. "clang", llvm .. "clang++"
+    local cc, cxx = require("util.macllvm").bin("clang"), require("util.macllvm").bin("clang++")
+    if cc and cxx then
+      return cc, cxx
     end
     return nil
   end
@@ -181,7 +181,7 @@ function M.fuzz(target_name)
     return notify("not in a CMake project", vim.log.levels.WARN)
   end
   if not fuzz_cc() then
-    local how = vim.fn.has("mac") == 1 and "brew install llvm (Apple's clang has no libFuzzer)"
+    local how = vim.fn.has("mac") == 1 and "brew install llvm, or on Intel sudo port install clang-22 (Apple's clang has no libFuzzer)"
       or "sudo pacman -S clang compiler-rt"
     return notify("libFuzzer needs clang: " .. how, vim.log.levels.ERROR)
   end

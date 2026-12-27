@@ -27,7 +27,26 @@ local function lldb_dap()
   if p ~= "" then
     return p
   end
-  return vim.uv.fs_stat("/opt/homebrew/opt/llvm/bin/lldb-dap") and "/opt/homebrew/opt/llvm/bin/lldb-dap" or "lldb-dap"
+  return require("util.macllvm").bin("lldb-dap") or "lldb-dap"
+end
+
+-- LLVM's own lldb-dap starts programs through Apple's signed debugserver
+local function lldb_env()
+  for _, base in ipairs({ "/Library/Developer/CommandLineTools/Library", "/Applications/Xcode.app/Contents/SharedFrameworks" }) do
+    for _, dir in ipairs({ "/PrivateFrameworks", "" }) do
+      local p = base .. dir .. "/LLDB.framework/Versions/A/Resources/debugserver"
+      if vim.uv.fs_stat(p) then
+        -- nvim-dap hands this to uv.spawn: a "K=V" list that replaces the whole environment
+        local list = { "LLDB_DEBUGSERVER_PATH=" .. p }
+        for k, v in pairs(vim.fn.environ()) do
+          if k ~= "LLDB_DEBUGSERVER_PATH" then
+            list[#list + 1] = k .. "=" .. v
+          end
+        end
+        return list
+      end
+    end
+  end
 end
 
 -- gdb's launch / attach fields in lldb-dap's words
@@ -58,7 +77,7 @@ return {
       local dap = require("dap")
 
       if mac then
-        dap.adapters.gdb = { type = "executable", command = lldb_dap(), enrich_config = gdb_to_lldb }
+        dap.adapters.gdb = { type = "executable", command = lldb_dap(), options = { env = lldb_env() }, enrich_config = gdb_to_lldb }
       else
         dap.adapters.gdb = {
           type = "executable",

@@ -11,6 +11,9 @@ local M = {}
 
 local mac = vim.fn.has("mac") == 1
 
+-- MacPorts (Intel Macs) names that differ from Homebrew's
+local PORT = { llvm = "clang-22 lldb-22", googletest = "gtest", python = "python313" }
+
 -- need: "required" (the editor or the C++ workflow breaks without it) or a feature name
 -- bins: any one of them is enough. pkg: package per package manager (false: not packaged;
 -- hint says how). min: lowest version.
@@ -42,7 +45,7 @@ M.list = {
   -- certificate there; vim.g.dap_use_gdb = true to use a signed gdb anyway (plugins/dap.lua)
   mac and { name = "lldb-dap", need = "required", bins = { "lldb-dap" },
     file = { "/Library/Developer/CommandLineTools/usr/bin/lldb-dap",
-      "/Applications/Xcode.app/Contents/Developer/usr/bin/lldb-dap", "/opt/homebrew/opt/llvm/bin/lldb-dap" },
+      "/Applications/Xcode.app/Contents/Developer/usr/bin/lldb-dap", require("util.macllvm").bin("lldb-dap") },
     what = "debugger (F5, <leader>md)", pkg = { brew = "llvm" }, hint = "xcode-select --install" }
   or { name = "gdb", need = "required", bins = { "gdb" }, min = "14", what = "debugger (DAP needs gdb 14+)",
     pkg = { pacman = "gdb", apt = "gdb", brew = "gdb" } },
@@ -53,10 +56,10 @@ M.list = {
   { name = "mold", need = "faster builds", bins = { "mold" }, pkg = { pacman = "mold", apt = "mold", brew = false },
     hint = "macOS: the system linker is used" },
   { name = "GoogleTest", need = "tests", file = { "/usr/include/gtest/gtest.h", "/usr/local/include/gtest/gtest.h",
-    "/opt/homebrew/include/gtest/gtest.h" }, what = "no GoogleTest download per project",
+    "/opt/homebrew/include/gtest/gtest.h", "/opt/local/include/gtest/gtest.h" }, what = "no GoogleTest download per project",
     pkg = { pacman = "gtest", apt = "libgtest-dev", brew = "googletest" } },
   { name = "clang++", need = "fuzzing", bins = mac and {} or { "clang++" }, what = "<leader>mz (libFuzzer, sanitizers)",
-    file = mac and { "/opt/homebrew/opt/llvm/bin/clang++" } or nil,
+    file = mac and { require("util.macllvm").bin("clang++") } or nil,
     pkg = { pacman = "clang compiler-rt", apt = "clang", brew = "llvm" },
     hint = mac and "Apple's clang++ has no libFuzzer: brew install llvm" or nil },
   { name = "gcovr", need = "coverage", bins = { "gcovr" }, min = "7", pkg = { pacman = "gcovr", apt = "gcovr", brew = "gcovr" },
@@ -121,6 +124,9 @@ function M.scan(with_versions)
 end
 
 function M.manager()
+  if mac and jit.arch == "x64" and vim.fn.executable("port") == 1 then
+    return "port" -- Homebrew has no Intel packages any more
+  end
   for _, m in ipairs({ "pacman", "apt", "brew" }) do
     if vim.fn.executable(m == "apt" and "apt-get" or m) == 1 then
       return m
@@ -132,7 +138,10 @@ end
 local function install_cmd(entries)
   local m, pkgs, by_hand = M.manager(), {}, {}
   for _, e in ipairs(entries) do
-    local p = m and e.d.pkg and e.d.pkg[m]
+    local p = m and e.d.pkg and e.d.pkg[m == "port" and "brew" or m]
+    if p and m == "port" then
+      p = PORT[p] or p
+    end
     if p then
       vim.list_extend(pkgs, vim.split(p, " "))
     else
@@ -146,6 +155,7 @@ local function install_cmd(entries)
       pacman = "sudo pacman -S --needed --noconfirm",
       apt = "sudo apt-get install -y",
       brew = "brew install",
+      port = "sudo port -N install",
     })[m]
     cmd = ("%sfor p in %s; do %s \"$p\" || echo \"!! not installed: $p\"; done"):format(
       m == "brew" and "" or "sudo -v && ", table.concat(pkgs, " "), one)
