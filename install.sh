@@ -441,6 +441,15 @@ packages_macos() {
 		[[ $p == app:* ]] && grep "^cask \"${p#app:}\"" "$APPS_FILE" >>"$f"
 	done
 	info "parts: ${PARTS:-base only} (change: ./install.sh --select)"
+	# Homebrew 6+ loads nothing from a third-party tap it was not told to trust: trust only
+	# the packages chosen here (OWNER/TAP/NAME in the Brewfiles), never a whole tap
+	if brew trust --help >/dev/null 2>&1; then
+		local kind name
+		while read -r kind name; do
+			run brew tap "${name%/*}" >/dev/null 2>&1 || true
+			run brew trust "--$kind" "$name" >/dev/null 2>&1 || warn "brew trust --$kind $name failed"
+		done < <(sed -nE 's/^(brew|cask) "([^"/]+\/[^"/]+\/[^"]+)".*/\1 \2/p' "$f" | sed 's/^brew /formula /')
+	fi
 	run brew bundle --file "$f" || warn "brew bundle: some packages failed"
 	rm -f "$f"
 }

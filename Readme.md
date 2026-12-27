@@ -28,7 +28,8 @@ On macOS a menu picks the parts, the first time (again: `--select`; remembered i
 | `app:NAME` | one app each from `Brewfile.apps`: iterm2, docker-desktop, firefox, google-chrome, visual-studio-code, raycast, keka, stats, telegram | | docker-desktop | |
 
 The base (`Brewfile`: git, neovim, vim, tmux, ripgrep, fd, fzf, jq, htop, clang-format, ykman)
-is always there. Without questions: `--yes`, `--with dev,app:iterm2`, `--without desktop`.
+is always there. Homebrew 6+ installs nothing from a third-party tap it does not trust: install.sh
+trusts only the chosen packages from them (AeroSpace, SketchyBar, borders), not whole taps. Without questions: `--yes`, `--with dev,app:iterm2`, `--without desktop`.
 `macos-defaults restore` puts back every setting as it was before the first `macos-defaults apply`
 (`macos-defaults list` shows now / ours). A part left out keeps its apps installed; a left-out
 desktop loses its links.

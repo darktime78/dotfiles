@@ -6,7 +6,7 @@
 repo=$(cd "$(dirname "$0")/.." && pwd)
 log=${TMPDIR:-/tmp}/dotfiles-relink.log
 if "$repo/install.sh" --links-only --yes >"$log" 2>&1; then
-	n=$(sed -n 's/.*\b\([0-9][0-9]*\) new link(s).*/\1/p' "$log" | tail -n 1)
+	n=$(sed -n 's/.*[^0-9]\([0-9][0-9]*\) new link(s).*/\1/p' "$log" | tail -n 1) # no \b: BSD sed (macOS) lacks it
 	[[ ${n:-0} -gt 0 ]] && echo "dotfiles: linked $n new file(s) into your home (log: $log)"
 else
 	echo "dotfiles: linking new files failed — see $log, or run ./install.sh --links-only" >&2
