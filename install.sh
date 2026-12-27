@@ -230,7 +230,14 @@ if [ -e "$oc" ] || [ -e "$HOME/.config/opencode/opencode.json" ]; then
   [ -e "$HOME/.config/opencode/opencode.json" ] &&
     warn "you also have opencode.json; merge it into opencode.jsonc or remove it (backup kept)"
 fi
+# MCP servers you added (opencode mcp add --global) move over to the fresh file
+oc_old=""
+if [ "$DRY" = 0 ] && [ -f "$oc" ]; then oc_old="$(mktemp)"; cat "$oc" >"$oc_old"; fi
 put 644 "$here/opencode/opencode.jsonc" "$oc"
+if [ -n "$oc_old" ]; then
+  python3 "$here/opencode/keep-mcp.py" "$oc_old" "$oc" || warn "your MCP servers were not carried over: they are in the backup of $oc"
+  rm -f "$oc_old"
+fi
 for f in "$here"/opencode/commands/*.md; do
   put 644 "$f" "$HOME/.config/opencode/commands/$(basename "$f")"
 done

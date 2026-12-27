@@ -121,6 +121,24 @@ Permissions: cmake, ctest, ninja, make, clang-format, `cpp-report` and read-only
 without asking. Other shell commands ask first. `rm -rf`, `git push`, `git reset --hard` and
 `sudo` are denied.
 
+### MCP servers
+
+MCP gives the agent tools and live data it doesn't have: a tracker, Home Assistant, current library docs.
+Not needed for code, builds, tests or git: OpenCode reads files and runs commands itself. Every server
+takes context, so add only what you use, and pick the Mac's `coder`: the laptop's 4B with 32K struggles.
+
+```sh
+opencode mcp add --global time -- uvx mcp-server-time                    # a program on this laptop
+opencode mcp add --global ha --url http://HA-IP:8123/api/mcp/assist      # Home Assistant, then:
+opencode mcp auth ha                                                     # log in, in the browser
+opencode mcp list                                                        # connected?
+```
+
+They live in `~/.config/opencode/opencode.jsonc`; `install.sh` carries them over when it replaces the file.
+Off for a while: `"disabled": true` in the server's block. Forbid a tool: a last rule in `permissions`,
+`{ "action": "ha_*", "resource": "*", "effect": "deny" }`. A local server runs with your rights: install only
+ones you trust. When to use it, the web chat and safety: `docs/MCP.md` in mac-studio-ai-server.
+
 ### Chat outside the editor
 
 - **Browser:** `localai chat` opens http://127.0.0.1:8080. Pick `qwen-chat` there.
