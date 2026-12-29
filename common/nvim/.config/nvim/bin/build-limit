@@ -128,11 +128,16 @@ make_shims() {
 }
 
 # the real tool: first in PATH that is not a shim
+# a shims folder: ours, or another one in PATH (under sudo $HOME is /root, but PATH still
+# has the user's ~/.local/share/build-limit/shims): never the real tool
+is_shims_dir() { case $1 in "$shims" | */build-limit/shims) return 0 ;; esac; return 1; }
+# a link to build-limit itself (a shim anywhere else)
+is_shim() { [ -L "$1" ] && case $(readlink -f "$1" 2>/dev/null) in */build-limit) true ;; *) false ;; esac; }
 real_tool() {
   old_ifs=$IFS; IFS=:
   for d in $PATH; do
-    [ "$d" = "$shims" ] && continue
-    if [ -x "$d/$1" ] && [ ! -d "$d/$1" ]; then IFS=$old_ifs; echo "$d/$1"; return 0; fi
+    is_shims_dir "$d" && continue
+    if [ -x "$d/$1" ] && [ ! -d "$d/$1" ] && ! is_shim "$d/$1"; then IFS=$old_ifs; echo "$d/$1"; return 0; fi
   done
   IFS=$old_ifs; return 1
 }
@@ -165,6 +170,7 @@ is_system_build() {
 # every thread, nothing else: no nice, no cgroup, no ccache launcher, no timing
 full_speed() {
   tool=$1 real=$2; shift 2
+  PATH=$(path_without_shims); export PATH
   t=$(threads)
   CMAKE_BUILD_PARALLEL_LEVEL=${CMAKE_BUILD_PARALLEL_LEVEL:-$t}
   export CMAKE_BUILD_PARALLEL_LEVEL
@@ -178,11 +184,16 @@ full_speed() {
 }
 
 path_without_shims() {
-  printf '%s' "$PATH" | tr ':' '\n' | grep -vxF "$shims" | paste -sd: -
+  printf '%s' "$PATH" | tr ':' '\n' | grep -vxF "$shims" | grep -v '/build-limit/shims$' | paste -sd: -
 }
 
 run_limited() {
   tool=$1; shift
+  # exec keeps the process: the same PID here again means a tool led back to build-limit
+  if [ "${BUILD_LIMIT_PID:-}" = "$$" ]; then
+    echo "build-limit: $(basename "$tool") leads back to build-limit (PATH=$PATH)" >&2; exit 127
+  fi
+  BUILD_LIMIT_PID=$$; export BUILD_LIMIT_PID
   real=$(real_tool "$tool") || { echo "build-limit: $tool not found" >&2; exit 127; }
   # nested (cmake -> ninja) or turned off: as it is
   if [ -n "${BUILD_LIMIT_ACTIVE:-}" ] || [ "${BUILD_LOAD:-}" = off ]; then exec "$real" "$@"; fi
