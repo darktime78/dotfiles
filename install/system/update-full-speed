@@ -1,0 +1,25 @@
+#!/bin/sh
+# update-full-speed (pacman hook 10-update-full-speed.hook, as root): while a system update
+# builds kernel modules (DKMS: NVIDIA) and the initramfs, hold the performance power profile
+# and block sleep, idle and the lid switch, until pacman, yay and paru have all exited (at
+# most 3 h). It runs detached in a transient unit, so pacman doesn't wait for it, and it
+# never fails the transaction. A profile chosen by hand (powerprofilesctl set) ends the hold.
+#
+#   systemctl status update-full-speed       is it holding?
+#   systemctl stop update-full-speed         end it now
+unit=update-full-speed
+[ -d /run/systemd/system ] || exit 0                    # chroot (arch-bootstrap): nothing to hold
+systemctl is-active -q "$unit" 2>/dev/null && exit 0    # already held (yay's next transaction)
+
+why="system update: building kernel modules"
+wait_cmd='t=0; while pidof pacman yay paru >/dev/null && [ "$t" -lt 10800 ]; do sleep 3; t=$((t + 3)); done'
+set -- sh -c "$wait_cmd"
+if command -v powerprofilesctl >/dev/null 2>&1 &&
+	powerprofilesctl list 2>/dev/null | grep -q 'performance:'; then
+	set -- powerprofilesctl launch -p performance -r "$why" -i pacman -- "$@"
+fi
+if command -v systemd-inhibit >/dev/null 2>&1; then
+	set -- systemd-inhibit --what=sleep:idle:handle-lid-switch --who=pacman --why="$why" --mode=block "$@"
+fi
+systemd-run --unit="$unit" --collect --quiet "$@" >/dev/null 2>&1 || true
+exit 0

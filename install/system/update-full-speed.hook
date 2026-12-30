@@ -1,0 +1,14 @@
+# /etc/pacman.d/hooks/10-update-full-speed.hook (install.sh, Arch): before a transaction
+# that builds kernel modules or an initramfs (a new kernel, a DKMS driver like NVIDIA's):
+# performance power profile and no sleep / lid suspend until pacman, yay and paru are done.
+[Trigger]
+Operation = Install
+Operation = Upgrade
+Type = Path
+Target = usr/lib/modules/*/vmlinuz
+Target = usr/src/*/dkms.conf
+
+[Action]
+Description = Kernel modules ahead: full speed, no sleep until the update is done
+When = PreTransaction
+Exec = /usr/local/lib/dotfiles/update-full-speed

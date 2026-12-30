@@ -1,0 +1,5 @@
+# /etc/sudoers.d/20-secure-path (install.sh, Arch): commands run with sudo get the system
+# PATH, not the user's. yay runs `sudo pacman`, and its hooks (DKMS kernel modules,
+# mkinitcpio) then ran the user's ~/.local/share/build-limit/shims/make; under root that
+# looped for hours. Remove the file to go back to the user's PATH under sudo.
+Defaults secure_path="/usr/local/sbin:/usr/local/bin:/usr/bin"

@@ -152,6 +152,24 @@ kernel options (systemd-boot, GRUB or `/etc/kernel/cmdline`) and need a reboot;
 (the run before: `sway.log.old`). On laptops with NVIDIA, sway only uses the GPU of the
 built-in screen (`start-sway`).
 
+## System updates: kernel modules at full speed
+
+On Arch `install.sh` sets up updates that build kernel modules (a new kernel, the NVIDIA
+DKMS driver) to run at full speed and never through the user's tools:
+
+| What | Where | Why |
+|---|---|---|
+| sudo gets the system PATH | `/etc/sudoers.d/20-secure-path` | yay runs `sudo pacman`; DKMS then ran the user's `build-limit` shims (hung for hours) |
+| fast module compression | `/etc/dkms/framework.conf.d/dotfiles-fast.conf` | zstd `-3` on every thread instead of the highest level for the big NVIDIA module |
+| performance profile, no sleep, lid ignored | pacman hook `10-update-full-speed` | while pacman / yay / paru run (at most 3 h); `powerprofilesctl set …` ends it |
+| repo + AUR in one transaction | `yay --combinedupgrade` | new kernel + new driver: one module build and one initramfs, not two |
+
+Builds of package managers and root always ignore `build-load` (all threads), see
+`build-load`. Check during an update: `systemctl status update-full-speed`,
+`powerprofilesctl list-holds`, `systemd-inhibit --list`. Undo: remove the files above,
+`yay -Y --nocombinedupgrade --save`. The sudoers file is checked with `visudo` before it
+goes in. Commands from `~/.local/bin` then need their full path under sudo.
+
 ## Docker apps
 
 `$mod+c` lists every app in `~/.config/docker/dockerfunc`: Enter starts it, or stops a

@@ -327,6 +327,49 @@ read_list() { # file: package names without comments
 	sed -e 's/#.*//' -e 's/[[:space:]]//g' "$1" | grep -v '^$'
 }
 
+# System updates on Arch: builds at full speed and nothing of the user's in root's builds.
+# - sudo gets the system PATH (yay -> sudo pacman -> DKMS ran the user's build-limit shims)
+# - DKMS compresses its modules fast (the NVIDIA module at maximum: minutes per kernel)
+# - a pacman hook holds the performance profile and blocks sleep while kernel modules build
+# - yay installs repo and AUR packages in one transaction: a new kernel and a new NVIDIA
+#   driver build the module and the initramfs once, not twice
+system_updates_arch() {
+	local s=$REPO/install/system tmp=/etc/sudoers.d/20-secure-path.new
+	if ((DRY)); then
+		printf '    [dry-run] sudoers: system PATH for sudo (/etc/sudoers.d/20-secure-path)\n'
+	elif ! sudo cmp -s "$s/sudoers-secure-path" /etc/sudoers.d/20-secure-path 2>/dev/null; then
+		if ! have visudo; then
+			warn "visudo missing: sudo keeps the user's PATH (/etc/sudoers.d/20-secure-path not written)"
+		else
+			# a broken sudoers locks sudo: the file is checked alone, then the whole config,
+			# and taken out again if that fails. ".new" in the name: sudo ignores it meanwhile.
+			info "sudo: the system PATH for root's commands (/etc/sudoers.d/20-secure-path)"
+			if sudo install -D -m 0440 -o root -g root "$s/sudoers-secure-path" "$tmp" &&
+				sudo visudo -cqf "$tmp" && sudo mv -f "$tmp" /etc/sudoers.d/20-secure-path; then
+				sudo visudo -cq || { sudo rm -f /etc/sudoers.d/20-secure-path; warn "sudoers check failed: 20-secure-path taken out again"; }
+			else
+				sudo rm -f "$tmp"
+				warn "sudoers-secure-path: not installed (visudo check failed)"
+			fi
+		fi
+	fi
+	if ! cmp -s "$s/dkms-fast.conf" /etc/dkms/framework.conf.d/dotfiles-fast.conf; then
+		info "DKMS: fast module compression (/etc/dkms/framework.conf.d/dotfiles-fast.conf)"
+		run sudo install -Dm644 "$s/dkms-fast.conf" /etc/dkms/framework.conf.d/dotfiles-fast.conf || warn "could not write the DKMS setting"
+	fi
+	if ! cmp -s "$s/update-full-speed" /usr/local/lib/dotfiles/update-full-speed ||
+		! cmp -s "$s/update-full-speed.hook" /etc/pacman.d/hooks/10-update-full-speed.hook; then
+		info "updates with kernel modules: performance profile, no sleep (pacman hook 10-update-full-speed)"
+		run sudo install -Dm755 "$s/update-full-speed" /usr/local/lib/dotfiles/update-full-speed &&
+			run sudo install -Dm644 "$s/update-full-speed.hook" /etc/pacman.d/hooks/10-update-full-speed.hook ||
+			warn "could not install the update-full-speed hook"
+	fi
+	if have yay && ! grep -qs '"combinedupgrade": true' "${XDG_CONFIG_HOME:-$HOME/.config}/yay/config.json"; then
+		info "yay: repo and AUR packages in one transaction (--combinedupgrade)"
+		run yay -Y --combinedupgrade --save || warn "yay --combinedupgrade --save failed"
+	fi
+}
+
 packages_arch() {
 	local f p want=() repo=() aur=()
 	for f in arch.txt; do want+=($(read_list "$REPO/install/packages/$f")); done
@@ -342,6 +385,7 @@ packages_arch() {
 		info "package builds (makepkg, yay) on every thread: /etc/makepkg.conf.d/jobs.conf"
 		run sudo install -Dm644 "$jobs" /etc/makepkg.conf.d/jobs.conf || warn "could not write /etc/makepkg.conf.d/jobs.conf"
 	fi
+	system_updates_arch
 	# NVIDIA: keep video memory over sleep (black screen after waking up otherwise)
 	if [[ -f /usr/lib/systemd/system/nvidia-suspend.service && ! -f /etc/modprobe.d/nvidia-sleep.conf ]]; then
 		info "NVIDIA sleep: video memory kept over sleep (sleep-check fix nvidia)"
