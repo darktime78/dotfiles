@@ -757,6 +757,69 @@ linux_extras() {
 	fi
 }
 
+# Claude / Anthropic only through AmneziaVPN, from the host and from containers: the package
+# in install/pkg/amnezia-claude-guard, built here with makepkg (pacman owns its files).
+# Offered only where AmneziaVPN is installed: elsewhere it would just cut Claude off.
+amnezia_installed() {
+	have AmneziaVPN || [[ -d /opt/AmneziaVPN ]] || pacman -Qq 2>/dev/null | grep -qi '^amnezia-*vpn'
+}
+linux_claude_guard() {
+	local d=$REPO/install/pkg/amnezia-claude-guard conf=/etc/amnezia-claude-guard.conf
+	local want old tmp ok=y keep=""
+	want=$(sed -n 's/^pkgver=//p' "$d/PKGBUILD")-$(sed -n 's/^pkgrel=//p' "$d/PKGBUILD")
+	old=$(pacman -Q amnezia-claude-guard 2>/dev/null | awk '{ print $2 }')
+	if [[ -n $old ]]; then
+		(($(vercmp "$old" "$want") >= 0)) && return 0 # up to date (or newer: left alone)
+		info "amnezia-claude-guard $old -> $want"
+	else
+		if ! amnezia_installed; then
+			info "AmneziaVPN not installed: Claude-only-through-the-VPN skipped (install/pkg/amnezia-claude-guard)"
+			return 0
+		fi
+		if ((!YES)) && [[ -t 0 ]]; then
+			read -r -p "    Claude / Anthropic only through AmneziaVPN, host + containers (amnezia-claude-guard)? [Y/n] " ok
+		fi
+		[[ ${ok:-y} == [yY]* ]] || return 0
+		info "amnezia-claude-guard $want: Claude only through AmneziaVPN (${d#"$REPO"/})"
+	fi
+	if ((DRY)); then
+		printf '    [dry-run] makepkg -si in a copy of %s, then enable amnezia-claude-guard.service\n' "${d#"$REPO"/}"
+		return 0
+	fi
+	# a settings file from a hand-made install: pacman would refuse to overwrite it; kept
+	if [[ -e $conf ]] && ! pacman -Qo "$conf" >/dev/null 2>&1; then
+		keep=$conf.before-package
+		run sudo mv -f "$conf" "$keep"
+	fi
+	tmp=$(mktemp -d "${TMPDIR:-/tmp}/claude-guard.XXXXXX")
+	cp -a "$d/." "$tmp/"
+	if ! (cd "$tmp" && makepkg -si --noconfirm --needed); then
+		rm -rf "$tmp"
+		[[ -n $keep ]] && run sudo mv -f "$keep" "$conf"
+		warn "amnezia-claude-guard: makepkg failed"
+		return 0
+	fi
+	rm -rf "$tmp"
+	if [[ -n $keep ]]; then
+		run sudo cp -f "$conf" "$conf.pacnew" && run sudo mv -f "$keep" "$conf"
+		info "kept your $conf (the package's: $conf.pacnew)"
+	fi
+	# from 1.x / 2.x the unit moved to /usr/lib/systemd/system: the enable link is stale
+	if [[ -n $old ]] && (($(vercmp "$old" 3.0.0) < 0)); then
+		run sudo systemctl reenable amnezia-claude-guard.service
+	fi
+	if ! sudo amnezia-claude-guard check-config; then
+		warn "fix $conf (VPN_IFACES), then: sudo systemctl enable --now amnezia-claude-guard"
+		return 0
+	fi
+	if [[ -n $old ]]; then
+		run sudo systemctl try-restart amnezia-claude-guard.service
+	else
+		run sudo systemctl enable --now amnezia-claude-guard.service
+	fi
+	info "check: sudo amnezia-claude-guard status (docker-firewall status shows it too)"
+}
+
 linux_docker() {
 	have docker || return 0
 	if ! id -nG "$ME" | tr ' ' '\n' | grep -qx docker; then
@@ -773,6 +836,11 @@ linux_docker() {
 		if [[ ${ok:-y} == [yY]* ]]; then
 			run "$REPO/linux/scripts/.local/bin/docker-firewall" install || warn "docker-firewall install failed"
 		fi
+	elif ! cmp -s "$REPO/install/system/docker-vpn-guard" /usr/local/bin/docker-vpn-guard; then
+		# installed before: only the guard itself is refreshed (no new nftables.conf, no Docker restart)
+		info "docker-vpn-guard: newer in the dotfiles"
+		run sudo install -m 755 "$REPO/install/system/docker-vpn-guard" /usr/local/bin/docker-vpn-guard &&
+			run sudo systemctl try-restart docker-vpn-guard.service || warn "could not update docker-vpn-guard"
 	fi
 
 	# weekly image updates
@@ -897,6 +965,7 @@ fi
 if [[ $OS != macos ]]; then
 	if ((DESKTOP)); then step "Desktop extras"; linux_extras; fi
 	if ((!LINKS_ONLY)); then step "Docker"; linux_docker; fi
+	if ((!LINKS_ONLY)) && [[ $OS == arch ]]; then step "Claude through the VPN"; linux_claude_guard; fi
 else
 	step "macOS"
 	macos_extras

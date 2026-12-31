@@ -217,6 +217,27 @@ counters and the last dropped attempts (asks for the sudo password).
   container kept the VPN's DNS server after the VPN went off) and `cgroup-parent`
   `docker.slice`. Containers started before the install: start them again.
 
+### Claude / Anthropic only through AmneziaVPN
+
+`install/pkg/amnezia-claude-guard` (a pacman package, built by `install.sh` where
+AmneziaVPN is installed): traffic to Claude / Anthropic from the host and from containers
+leaves only through the VPN tunnel (`amn0*`, `tun0*`, `tun2*`, as docker-vpn-guard), else it
+is rejected at once. Anthropic's published ranges are always closed, the other domains by
+the addresses DNS gives. Its own table `inet claude_killswitch` sits next to the dotfiles'
+`inet host` and `inet docker_vpn`; reloading `nftables.service` doesn't touch it, and a
+`flush ruleset` from elsewhere is undone within a second.
+
+```sh
+sudo amnezia-claude-guard status            # active? tunnel? rejected packets
+docker-firewall status                      # all of it: nftables, containers, Claude guard
+sudoedit /etc/amnezia-claude-guard.conf     # VPN_IFACES, domains ... then:
+sudo amnezia-claude-guard check-config && sudo systemctl reload amnezia-claude-guard
+```
+
+The bar's traffic tooltip counts the rejected attempts. A new version in the dotfiles is
+built by the next `./install.sh`; remove: `sudo pacman -R amnezia-claude-guard`.
+Its own README: `/usr/share/doc/amnezia-claude-guard/README.md`.
+
 ### Old Windows games (Wine)
 
 ```sh

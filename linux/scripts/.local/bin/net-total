@@ -71,6 +71,9 @@ if [[ -r $FW ]]; then
 		fw+=" · dropped ${f[vpn_dropped]:-0}"
 		class=blocked mark=" ⛔"
 	fi
+	if [[ -n ${f[claude_guard]:-} ]]; then
+		fw+="\\n<b>Claude</b>: only through the VPN · rejected past it: host ${f[claude_host]:-0}, containers ${f[claude_containers]:-0}"
+	fi
 	fw+="\\nClick: all counters and the log"
 elif [[ -e /usr/local/bin/docker-vpn-guard ]]; then
 	fw="\\n\\nFirewall: no data (systemctl status docker-vpn-guard)"

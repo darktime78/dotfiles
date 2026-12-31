@@ -1,0 +1,33 @@
+# Maintainer: your name <you@example.com>
+pkgname=amnezia-claude-guard
+pkgver=3.0.0
+pkgrel=2
+pkgdesc="Kill switch: Claude/Anthropic traffic only through the AmneziaVPN tunnel (host + Docker)"
+arch=('any')
+license=('MIT')
+depends=('bash' 'nftables' 'bind' 'iproute2' 'procps-ng' 'coreutils' 'gawk' 'grep')
+backup=('etc/amnezia-claude-guard.conf')
+install=amnezia-claude-guard.install
+source=('amnezia-claude-guard'
+        'amnezia-claude-guard.conf'
+        'amnezia-claude-guard.service'
+        'README.md'
+        'LICENSE')
+sha256sums=('c43a5b3e3cb4dc7144e79adb78999f2bb23e79bd6227304bd64c75e383c6c838'
+            '99e5f95639651d19d19833782f58c6c3652ff73946ffcd75e974420309186b85'
+            '392116f0715f1ce3892532168d89d30e6ff650876e479525c519aad97f42fbb5'
+            'df83f20c6470c77fd85cbdf861657580da784653eed2c562ea0807577e0c201c'
+            'd7b577c519cd9a5815f56f86bbcf9034426d258fec2f6fd34451414e62558876')
+
+check() {
+    bash -n amnezia-claude-guard
+    AMNEZIA_GUARD_CONF="$srcdir/amnezia-claude-guard.conf" bash amnezia-claude-guard check-config
+}
+
+package() {
+    install -Dm755 amnezia-claude-guard         "$pkgdir/usr/bin/amnezia-claude-guard"
+    install -Dm644 amnezia-claude-guard.conf    "$pkgdir/etc/amnezia-claude-guard.conf"
+    install -Dm644 amnezia-claude-guard.service "$pkgdir/usr/lib/systemd/system/amnezia-claude-guard.service"
+    install -Dm644 README.md                    "$pkgdir/usr/share/doc/$pkgname/README.md"
+    install -Dm644 LICENSE                      "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}

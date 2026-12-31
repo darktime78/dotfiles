@@ -1,0 +1,42 @@
+[Unit]
+Description=Kill switch: Claude/Anthropic traffic only via the AmneziaVPN tunnel (host + Docker)
+Documentation=file:///usr/share/doc/amnezia-claude-guard/README.md
+# Ставим правила до поднятия сети: нет окна при загрузке.
+DefaultDependencies=no
+Wants=network-pre.target
+Before=network-pre.target shutdown.target
+After=local-fs.target nftables.service
+Conflicts=shutdown.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/amnezia-claude-guard run
+ExecReload=/bin/kill -HUP $MAINPID
+Restart=always
+RestartSec=2
+StateDirectory=amnezia-claude-guard
+RuntimeDirectory=amnezia-claude-guard
+
+# Ограничения: службе нужен только CAP_NET_ADMIN (nftables) и сеть для DNS.
+CapabilityBoundingSet=CAP_NET_ADMIN
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+
+[Install]
+WantedBy=multi-user.target

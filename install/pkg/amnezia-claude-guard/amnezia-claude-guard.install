@@ -1,0 +1,26 @@
+post_install() {
+    cat <<'EOF'
+==> amnezia-claude-guard: настройте /etc/amnezia-claude-guard.conf (VPN_IFACES), затем:
+      sudo amnezia-claude-guard check-config
+      sudo systemctl enable --now amnezia-claude-guard.service
+EOF
+}
+
+post_upgrade() {
+    # $2 — старая версия. До 3.0.0 юнит лежал в /etc/systemd/system: ссылка автозапуска
+    # указывает на удалённый файл, её нужно пересоздать.
+    if [ "$(vercmp "$2" 3.0.0)" -lt 0 ]; then
+        cat <<'EOF'
+==> amnezia-claude-guard 3.x: файлы переехали в /usr/bin и /usr/lib/systemd/system.
+    Пересоздайте автозапуск и перезапустите службу:
+      sudo systemctl reenable amnezia-claude-guard.service
+      sudo systemctl restart amnezia-claude-guard.service
+EOF
+    else
+        echo "==> Перезапустите службу: sudo systemctl restart amnezia-claude-guard.service"
+    fi
+}
+
+pre_remove() {
+    systemctl disable --now amnezia-claude-guard.service >/dev/null 2>&1 || true
+}

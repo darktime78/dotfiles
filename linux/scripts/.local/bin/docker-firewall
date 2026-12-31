@@ -146,6 +146,17 @@ status() {
 	else
 		say "  AmneziaVPN kill switch: run with sudo to see it"
 	fi
+	say "== Claude / Anthropic only through the VPN (amnezia-claude-guard)"
+	if command -v amnezia-claude-guard >/dev/null; then
+		printf '  service: %s / %s\n' "$(systemctl is-enabled amnezia-claude-guard.service 2>/dev/null)" "$(systemctl is-active amnezia-claude-guard.service 2>/dev/null)"
+		if sudo -n true 2>/dev/null; then
+			sudo -n amnezia-claude-guard status 2>&1 | sed 's/^/  /'
+		else
+			say "  run with sudo to see it (or: sudo amnezia-claude-guard status)"
+		fi
+	else
+		say "  not installed (install.sh offers it where AmneziaVPN is installed)"
+	fi
 	say "== Docker"
 	say "  DNS: $(jq -c '.dns // "not set: containers keep the host DNS of the moment they start"' /etc/docker/daemon.json 2>/dev/null || echo "no /etc/docker/daemon.json")"
 	say "  cgroup-parent: $(jq -r '.["cgroup-parent"] // "not set: --net host containers are not covered"' /etc/docker/daemon.json 2>/dev/null || echo 'not set: --net host containers are not covered')"
@@ -167,6 +178,12 @@ counters() {
 	blocked=$(nft -j list chain inet docker_vpn mode 2>/dev/null | jq -r '[.nftables[] | .rule? // empty | .expr[] | .counter? // empty | .packets] | add // empty')
 	if [[ -n $blocked ]]; then
 		say "  containers, VPN lost: $blocked packets dropped (since this block began)"
+	fi
+	if nft list table inet claude_killswitch >/dev/null 2>&1; then
+		nft list table inet claude_killswitch | awk '
+			/chain (output|forward)/ { c = $2 }
+			/jump block/ { for (i = 1; i < NF; i++) if ($i == "packets") p[c] += $(i + 1) }
+			END { printf "  Claude past the VPN, rejected: host %d packets, containers %d packets\n", p["output"], p["forward"] }'
 	fi
 	say "== SSH bans (an hour each)"
 	local bans

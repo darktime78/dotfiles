@@ -164,6 +164,11 @@ write_stats() {
 			END { n = split(line, a, ","); list = ""; c = 0
 				for (i = 1; i <= n; i++) { split(a[i], w, " "); if (w[1] != "") { c++; list = list (list ? " " : "") w[1] } }
 				print "bans=" c; print "ban_list=" list }'
+		# amnezia-claude-guard (Claude only through the VPN): rejected attempts past it
+		nft list table inet claude_killswitch 2>/dev/null | awk '
+			/chain (output|forward)/ { c = $2 }
+			/jump block/ { for (i = 1; i < NF; i++) if ($i == "packets") p[c] += $(i + 1) }
+			END { if (NR) { print "claude_guard=1"; print "claude_host=" p["output"] + 0; print "claude_containers=" p["forward"] + 0 } }'
 		echo "updated=$(date +%s)"
 	} >"$STATS.tmp" && mv -f "$STATS.tmp" "$STATS"
 }
