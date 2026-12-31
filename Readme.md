@@ -129,6 +129,23 @@ Sway and i3 differ only where X11 needs other tools: polybar for waybar, dunst f
 `~/.local/bin` (`wm-lock`, `wm-power-menu`, `wm-screenshot`, `wm-dnd`, `wm-bar` …) work
 in both.
 
+## What is installed, and from where
+
+`dot-packages` (every system: Arch, Ubuntu, macOS with Homebrew or MacPorts) lists what you
+installed on purpose with the time it went in, and whether it came from the dotfiles (the
+lists in `install/packages`, `arch-bootstrap.sh`, `install.sh`, `install/pkg`) or not:
+
+```sh
+dot-packages today               # what came in today (on the Mac Studio: brew and casks)
+dot-packages today separate      # only what you installed yourself
+dot-packages since 2026-12-30    # also: since 3d, since 12h; yesterday
+dot-packages missing             # in the dotfiles' lists, not installed here
+dot-packages --all               # dependencies too; --tsv for scripts
+```
+
+The time is when the installed version went in (pacman, Homebrew and MacPorts keep only
+that), so a package updated today counts as today.
+
 ## Black screen after waking up
 
 ```sh
@@ -226,6 +243,13 @@ is rejected at once. Anthropic's published ranges are always closed, the other d
 the addresses DNS gives. Its own table `inet claude_killswitch` sits next to the dotfiles'
 `inet host` and `inet docker_vpn`; reloading `nftables.service` doesn't touch it, and a
 `flush ruleset` from elsewhere is undone within a second.
+
+IPv4 and IPv6 alike (3.1): Anthropic's IPv6 range and the domains' AAAA addresses, and the
+NAT64 form of every Claude IPv4 address (`64:ff9b::/96`, `NAT64_PREFIXES`), so IPv6-only
+networks with DNS64 don't get around it. A tunnel without IPv6 (AmneziaWG with only
+`AllowedIPs = 0.0.0.0/0`): IPv6 to Claude is rejected and apps fall back to IPv4; the
+service log and `status` show the route per family. `docker-firewall status` shows whether
+the host and the containers have IPv6, `counters` the rejected packets per family.
 
 ```sh
 sudo amnezia-claude-guard status            # active? tunnel? rejected packets

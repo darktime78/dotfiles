@@ -146,6 +146,16 @@ status() {
 	else
 		say "  AmneziaVPN kill switch: run with sudo to see it"
 	fi
+	say "== IPv6"
+	local r6
+	r6=$(ip -6 -o route get 2606:4700:4700::1111 2>/dev/null | grep -o ' dev [^ ]*' | cut -c6-)
+	if [[ -n $r6 ]]; then say "  host: IPv6 to the internet via $r6 (the rules here cover IPv4 and IPv6)"
+	else say "  host: no IPv6 route to the internet (IPv4 only)"; fi
+	if [[ $(jq -r '.ipv6 // false' /etc/docker/daemon.json 2>/dev/null) == true ]]; then
+		say "  containers: IPv6 on (docker-vpn-guard and the Claude guard cover it)"
+	else
+		say "  containers: IPv4 only (daemon.json \"ipv6\" is off)"
+	fi
 	say "== Claude / Anthropic only through the VPN (amnezia-claude-guard)"
 	if command -v amnezia-claude-guard >/dev/null; then
 		printf '  service: %s / %s\n' "$(systemctl is-enabled amnezia-claude-guard.service 2>/dev/null)" "$(systemctl is-active amnezia-claude-guard.service 2>/dev/null)"
@@ -182,8 +192,10 @@ counters() {
 	if nft list table inet claude_killswitch >/dev/null 2>&1; then
 		nft list table inet claude_killswitch | awk '
 			/chain (output|forward)/ { c = $2 }
-			/jump block/ { for (i = 1; i < NF; i++) if ($i == "packets") p[c] += $(i + 1) }
-			END { printf "  Claude past the VPN, rejected: host %d packets, containers %d packets\n", p["output"], p["forward"] }'
+			/jump block/ { f = ($1 == "ip6") ? "6" : "4"
+				for (i = 1; i < NF; i++) if ($i == "packets") p[f c] += $(i + 1) }
+			END { printf "  Claude past the VPN, rejected (packets): IPv4 host %d, containers %d; IPv6 host %d, containers %d\n",
+				p["4output"], p["4forward"], p["6output"], p["6forward"] }'
 	fi
 	say "== SSH bans (an hour each)"
 	local bans

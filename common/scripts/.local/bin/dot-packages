@@ -1,0 +1,223 @@
+#!/usr/bin/env bash
+# dot-packages: what is installed, what of it came from the dotfiles (their package lists,
+# arch-bootstrap.sh, install.sh, install/pkg) and what you installed yourself, and when.
+# Arch (pacman / AUR), Ubuntu (apt), macOS (Homebrew formulae and casks, MacPorts).
+#
+#   dot-packages                     everything you installed on purpose, newest first
+#   dot-packages today               installed or updated today
+#   dot-packages since 2026-12-30    ... since that day (also: since 3d, since 12h)
+#   dot-packages today separate      only what is not from the dotfiles
+#   dot-packages dotfiles            only what the dotfiles installed
+#   dot-packages missing             in the dotfiles' lists, but not installed here
+#   dot-packages --all               dependencies too (installed for other packages)
+#   dot-packages --tsv               tab-separated, for scripts
+#
+# The time is when the installed version went in: a package updated today counts as today
+# (pacman, Homebrew and MacPorts keep only that). Works with macOS's bash 3.2.
+set -uo pipefail
+
+usage() { sed -n '2,16s/^# \{0,1\}//p' "$0"; }
+
+mode=installed since="" all=0 tsv=0
+while (($#)); do
+	case $1 in
+	today | yesterday) since=$1 ;;
+	since)
+		[[ $# -ge 2 ]] || { echo "dot-packages: since what? (2026-12-30, 3d, 12h)" >&2; exit 2; }
+		since=$2; shift ;;
+	separate | mine | own) mode=separate ;;
+	dotfiles | dot) mode=dotfiles ;;
+	missing) mode=missing ;;
+	-a | --all) all=1 ;;
+	--tsv) tsv=1 ;;
+	-h | --help | help) usage; exit 0 ;;
+	*) echo "dot-packages: unknown '$1'" >&2; usage >&2; exit 2 ;;
+	esac
+	shift
+done
+
+# the dotfiles: this script is linked from <repo>/common/scripts/.local/bin
+self=$0
+[[ -L $self ]] && self=$(perl -MCwd=abs_path -e 'print abs_path($ARGV[0])' "$self")
+REPO=$(cd "$(dirname "$self")/../../../.." 2>/dev/null && pwd)
+[[ -f $REPO/install.sh ]] || REPO=${DOTFILES:-$HOME/.dotfiles}
+[[ -f $REPO/install.sh ]] || { echo "dot-packages: the dotfiles not found (set DOTFILES=...)" >&2; exit 1; }
+P=$REPO/install/packages
+
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/dot-packages.XXXXXX") || exit 1
+trap 'rm -rf -- "$tmp"' EXIT
+lists=$tmp/lists inst=$tmp/installed
+: >"$lists"
+: >"$inst"
+
+# ---------------------------------------------------------------- the dotfiles' lists
+# lists: NAME <tab> where it comes from
+plain_list() { # file: one name per line, # comments
+	[[ -f $1 ]] || return 0
+	sed -e 's/#.*//' -e 's/^[[:space:]]*//' -e 's/[[:space:]].*//' "$1" | grep -v '^$' |
+		sed "s|\$|	${1##*/}|" >>"$lists"
+}
+brewfile() { # brew "OWNER/TAP/NAME" / cask "NAME" (the name: the last part)
+	[[ -f $1 ]] || return 0
+	sed -n -E 's/^[[:space:]]*(brew|cask)[[:space:]]+"([^"]+)".*/\2/p' "$1" |
+		sed -e 's|.*/||' -e "s|\$|	${1##*/}|" >>"$lists"
+}
+# names in shell arrays and install commands of a script (arch-bootstrap.sh, install.sh)
+script_names() { # file label
+	[[ -f $1 ]] || return 0
+	perl -ne '
+		BEGIN { $label = pop @ARGV }
+		s/#.*//;
+		# local base=(...) / base+=(...) / aur+=(...): package arrays (not services, groups)
+		if (/\b(base|apps|docker|power|aur|pkgs|packages)\+?=\(/ || $in) {
+			$in = !/\)/;
+			s/.*\(//; s/\).*//;
+			print "$_\t$label\n" for grep { /^[a-z0-9][a-z0-9+._-]+$/ } split;
+		}
+		# pacman -S ... / apt-get install ... / pacstrap -K /mnt ...: the plain names
+		if (/(pacman\s+-S\w*|apt-get\s+install|pacstrap\s+-K\s+\S+)\s+(.*)/) {
+			(my $args = $2) =~ s/\s*(&&|\|\||[;|]).*//;   # this command only: not "&& run fc-cache"
+			$args =~ s/["\x27]//g;
+			print "$_\t$label\n" for grep { /^[a-z][a-z0-9+._-]+$/ } split /\s+/, $args;
+		}
+		print "$1\t$label\n" while m{aur\.archlinux\.org/([a-z0-9._-]+)\.git}g;
+	' "$1" "$2" >>"$lists"
+}
+
+OS=$(uname -s)
+if [[ $OS == Darwin ]]; then
+	for f in "$P"/Brewfile*; do brewfile "$f"; done
+	for f in "$P"/macports*.txt; do plain_list "$f"; done
+elif [[ -d /var/lib/pacman/local ]]; then
+	for f in "$P"/arch*.txt; do plain_list "$f"; done
+	script_names "$REPO/install/arch-bootstrap.sh" arch-bootstrap.sh
+	script_names "$REPO/install.sh" install.sh
+	for f in "$REPO"/install/pkg/*/PKGBUILD; do
+		[[ -f $f ]] && sed -n "s/^pkgname=\(.*\)/\1	install\/pkg/p" "$f" | tr -d "'\"" >>"$lists"
+	done
+elif command -v dpkg-query >/dev/null; then
+	for f in "$P"/ubuntu*.txt; do plain_list "$f"; done
+	script_names "$REPO/install.sh" install.sh
+fi
+
+# ---------------------------------------------------------------- what is installed
+# installed: EPOCH <tab> MANAGER <tab> NAME <tab> OTHER NAME <tab> ON PURPOSE (1/0)
+if [[ $OS == Darwin ]]; then
+	if command -v brew >/dev/null; then
+		if command -v jq >/dev/null; then
+			brew info --json=v2 --installed 2>/dev/null | jq -r '
+				(.formulae[] | [(.installed[0].time // 0), "brew", .name, .full_name,
+					(if .installed[0].installed_on_request then 1 else 0 end)]),
+				(.casks[] | [(.installed_time // 0), "cask", .token, .full_token, 1])
+				| map(tostring) | @tsv' >>"$inst"
+		else
+			echo "dot-packages: Homebrew needs jq for this (brew install jq)" >&2
+		fi
+	fi
+	reg=/opt/local/var/macports/registry/registry.db
+	if [[ -r $reg ]] && command -v sqlite3 >/dev/null; then
+		sqlite3 -separator '	' "$reg" \
+			"SELECT date, 'port', name, name, requested FROM ports WHERE state = 'installed'" >>"$inst"
+	fi
+elif [[ -d /var/lib/pacman/local ]]; then
+	foreign=$tmp/foreign
+	pacman -Qqm 2>/dev/null >"$foreign"
+	# the local database: %NAME%, %INSTALLDATE% (epoch), %REASON% (1 = a dependency)
+	for d in /var/lib/pacman/local/*/desc; do printf '%s\0' "$d"; done | xargs -0 cat 2>/dev/null |
+		perl -ne '
+			BEGIN { open F, "<", shift; $aur{$_} = 1 for map { chomp; $_ } <F> }
+			sub out { return unless $n; print join("\t", $t // 0, $aur{$n} ? "aur" : "pacman", $n, $n, $r ? 0 : 1), "\n"; }
+			chomp;
+			if (/^%(\w+)%$/) { $k = $1; next }
+			if ($_ eq "") { $k = ""; next }
+			if ($k eq "NAME") { out(); ($n, $t, $r) = ($_, 0, 0) }
+			elsif ($k eq "INSTALLDATE") { $t = $_ }
+			elsif ($k eq "REASON") { $r = $_ }
+			END { out() }' "$foreign" >>"$inst"
+elif command -v dpkg-query >/dev/null; then
+	manual=$tmp/manual
+	apt-mark showmanual 2>/dev/null >"$manual"
+	# the last install / upgrade in dpkg.log (also the rotated ones), else the .list file's time
+	{ for f in /var/log/dpkg.log*; do [[ -r $f ]] && gzip -cdf "$f"; done; } 2>/dev/null >"$tmp/dpkglog"
+	dpkg-query -W -f '${db:Status-Abbrev}\t${Package}\n' 2>/dev/null |
+		perl -MTime::Local -ne '
+			BEGIN {
+				($man, $log) = splice @ARGV, 0, 2;
+				open M, "<", $man; $m{$_} = 1 for map { chomp; $_ } <M>;
+				open L, "<", $log;
+				while (<L>) {
+					next unless /^(\d+)-(\d+)-(\d+) (\d+):(\d+):(\d+) (?:install|upgrade) ([^ :]+)/;
+					$e = timelocal($6, $5, $4, $3, $2 - 1, $1);
+					$t{$7} = $e if !$t{$7} || $e > $t{$7};
+				}
+			}
+			chomp; ($st, $n) = split /\t/;
+			next unless $st =~ /^.i/;   # installed (ii; hi: held)
+			$t = $t{$n};
+			unless ($t) { for ("/var/lib/dpkg/info/$n.list", glob("/var/lib/dpkg/info/$n:*.list")) { $t = (stat)[9] and last if -e } }
+			print join("\t", $t // 0, "apt", $n, $n, $m{$n} ? 1 : 0), "\n";' "$manual" "$tmp/dpkglog" >>"$inst"
+else
+	echo "dot-packages: no pacman, apt, Homebrew or MacPorts here" >&2
+	exit 1
+fi
+
+# ---------------------------------------------------------------- the report
+perl -MPOSIX=strftime,mktime -e '
+	my ($lists, $inst, $mode, $since, $all, $tsv) = @ARGV;
+	my (%src, %have);
+	open L, "<", $lists or die;
+	while (<L>) {
+		chomp; my ($n, $s) = split /\t/; next unless defined $s;
+		$n = lc $n;
+		$src{$n} .= ($src{$n} ? ", " : "") . $s unless ($src{$n} // "") =~ /(^|, )\Q$s\E(,|$)/;
+	}
+	# since: today, yesterday, YYYY-MM-DD, Nd, Nh -> epoch
+	my $from = 0;
+	if ($since ne "") {
+		my @l = localtime;
+		my $midnight = mktime(0, 0, 0, $l[3], $l[4], $l[5]);
+		if ($since eq "today") { $from = $midnight }
+		elsif ($since eq "yesterday") { $from = mktime(0, 0, 0, $l[3] - 1, $l[4], $l[5]) }
+		elsif ($since =~ /^(\d{4})-(\d\d)-(\d\d)$/) { $from = mktime(0, 0, 0, $3, $2 - 1, $1 - 1900) }
+		elsif ($since =~ /^(\d+)d$/) { $from = time - $1 * 86400 }
+		elsif ($since =~ /^(\d+)h$/) { $from = time - $1 * 3600 }
+		else { print STDERR "dot-packages: since $since? (2026-12-30, 3d, 12h)\n"; exit 2 }
+	}
+	my @rows;
+	open I, "<", $inst or die;
+	while (<I>) {
+		chomp; my ($t, $mgr, $n, $alt, $req) = split /\t/; next unless defined $req;
+		my $key = lc $n; my $from_dot = $src{$key} // $src{lc $alt} // "";
+		$have{$key} = 1; $have{lc $alt} = 1;
+		(my $short = lc $alt) =~ s{.*/}{}; $have{$short} = 1;
+		$from_dot ||= $src{$short} // "";
+		next if !$req && !$all && $from_dot eq "";
+		next if $t < $from;
+		next if $mode eq "separate" && $from_dot ne "";
+		next if $mode eq "dotfiles" && $from_dot eq "";
+		push @rows, [$t, $mgr, $n, $from_dot ne "" ? $from_dot : ($req ? "separately" : "dependency")];
+	}
+	if ($mode eq "missing") {
+		my @m = sort grep { !$have{$_} } keys %src;
+		if ($tsv) { print "$_\t$src{$_}\n" for @m; exit }
+		printf "%-34s %s\n", "Not installed", "In the dotfiles";
+		printf "%-34s %s\n", $_, $src{$_} for @m;
+		printf "\n%d of %d packages from the dotfiles are not installed here (some are for other profiles or hardware).\n", scalar @m, scalar keys %src;
+		exit;
+	}
+	@rows = sort { $b->[0] <=> $a->[0] || $a->[2] cmp $b->[2] } @rows;
+	if ($tsv) { print join("\t", @$_), "\n" for @rows; exit }
+	my $w = 7; for (@rows) { $w = length $_->[2] if length $_->[2] > $w }
+	printf "%-16s  %-7s  %-*s  %s\n", "Installed", "Via", $w, "Package", "From";
+	for (@rows) {
+		my $when = $_->[0] ? strftime("%Y-%m-%d %H:%M", localtime $_->[0]) : "?";
+		printf "%-16s  %-7s  %-*s  %s\n", $when, $_->[1], $w, $_->[2], $_->[3];
+	}
+	my $dot = grep { $_->[3] ne "separately" && $_->[3] ne "dependency" } @rows;
+	my $sep = grep { $_->[3] eq "separately" } @rows;
+	my $dep = @rows - $dot - $sep;
+	my $when = $since eq "" ? "" : " since " . strftime("%Y-%m-%d %H:%M", localtime $from);
+	printf "\n%d package%s%s: %d from the dotfiles, %d installed separately%s.\n", scalar @rows, @rows == 1 ? "" : "s", $when, $dot, $sep,
+		$all ? ", $dep as dependencies" : "";
+	print "(installed = when this version went in: an update counts too)\n";
+' "$lists" "$inst" "$mode" "$since" "$all" "$tsv"

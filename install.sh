@@ -187,7 +187,7 @@ elif [[ -n $WITH$WITHOUT ]] || ((SELECT)); then
 fi
 
 # which folders get linked into $HOME
-PKGS="common/zsh common/tmux common/vim common/git common/clang-format common/nvim common/ccache"
+PKGS="common/zsh common/tmux common/vim common/git common/clang-format common/nvim common/ccache common/scripts"
 case $PROFILE in
 wayland | i3)
 	PKGS+=" common/alacritty common/ghostty linux/rofi linux/fontconfig linux/ncmpcpp"

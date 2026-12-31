@@ -1,6 +1,6 @@
 # Maintainer: your name <you@example.com>
 pkgname=amnezia-claude-guard
-pkgver=3.0.0
+pkgver=3.1.0
 pkgrel=2
 pkgdesc="Kill switch: Claude/Anthropic traffic only through the AmneziaVPN tunnel (host + Docker)"
 arch=('any')
@@ -13,10 +13,10 @@ source=('amnezia-claude-guard'
         'amnezia-claude-guard.service'
         'README.md'
         'LICENSE')
-sha256sums=('c43a5b3e3cb4dc7144e79adb78999f2bb23e79bd6227304bd64c75e383c6c838'
-            '99e5f95639651d19d19833782f58c6c3652ff73946ffcd75e974420309186b85'
+sha256sums=('b36baa080e757f09a5a9bbfedb412a6f45daea34440b6b91d3169111565ab80f'
+            'a341cc6b1b2ce7d9950d5dc2618d2033e36c1cd4e90c341721124b6c8965a1a0'
             '392116f0715f1ce3892532168d89d30e6ff650876e479525c519aad97f42fbb5'
-            'df83f20c6470c77fd85cbdf861657580da784653eed2c562ea0807577e0c201c'
+            '25c5cc27ec7e7ccdecfa862498255afb2e52b0b419df691a227b99520bbe2f6e'
             'd7b577c519cd9a5815f56f86bbcf9034426d258fec2f6fd34451414e62558876')
 
 check() {

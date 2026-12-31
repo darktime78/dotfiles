@@ -73,6 +73,9 @@ if [[ -r $FW ]]; then
 	fi
 	if [[ -n ${f[claude_guard]:-} ]]; then
 		fw+="\\n<b>Claude</b>: only through the VPN · rejected past it: host ${f[claude_host]:-0}, containers ${f[claude_containers]:-0}"
+		if ((${f[claude_host6]:-0} + ${f[claude_containers6]:-0})); then
+			fw+=" (IPv6: host ${f[claude_host6]:-0}, containers ${f[claude_containers6]:-0})"
+		fi
 	fi
 	fw+="\\nClick: all counters and the log"
 elif [[ -e /usr/local/bin/docker-vpn-guard ]]; then

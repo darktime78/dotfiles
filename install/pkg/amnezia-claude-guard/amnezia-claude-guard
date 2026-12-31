@@ -13,7 +13,7 @@ set -uo pipefail
 # раскрылся бы в файлы текущей папки (wg0.conf в /etc/wireguard) вместо интерфейсов.
 set -f
 
-readonly VERSION=3.0.0
+readonly VERSION=3.1.0
 readonly TABLE=claude_killswitch
 CONF=${AMNEZIA_GUARD_CONF:-/etc/amnezia-claude-guard.conf}
 STATE_DIR=${STATE_DIRECTORY:-/var/lib/amnezia-claude-guard}
@@ -37,6 +37,7 @@ set_defaults() {
     VPN_IFACES="amn0"
     STATIC_V4="160.79.104.0/23 153.61.224.0/22"
     STATIC_V6="2607:6bc0::/48"
+    NAT64_PREFIXES="64:ff9b::/96"
     DOMAINS="claude.ai claude.com api.anthropic.com platform.claude.com console.anthropic.com
 anthropic.com www.anthropic.com mcp-proxy.anthropic.com downloads.claude.ai
 assets-proxy.anthropic.com sso.claude.com code.claude.com statsig.anthropic.com"
@@ -97,7 +98,22 @@ validate_config() {
         [[ -n ${RESOLVERS//[[:space:]]/} ]] || bad "RESOLVERS пуст, а DOMAINS задан"
     fi
     for x in $RESOLVERS; do
-        [[ $x == system || $x =~ ^[A-Za-z0-9][A-Za-z0-9.:-]*$ ]] || bad "неверный DNS-сервер '$x'"
+        [[ $x == system ]] && continue
+        norm_v4 "$x" >/dev/null && continue
+        v6_syntax "$x" && continue
+        [[ $x =~ ^[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?)+$ && ! $x =~ ^[0-9.]+$ ]] && continue
+        bad "неверный DNS-сервер '$x' (system, IPv4, IPv6 или имя хоста)"
+    done
+    NAT64_HEADS=()
+    local e
+    for x in $NAT64_PREFIXES; do
+        addr=${x%%/*}
+        if [[ $x != */96 ]] || ! v6_syntax "$addr"; then
+            bad "NAT64_PREFIXES: '$x' — поддерживаются только префиксы /96 (например 64:ff9b::/96)"; continue
+        fi
+        _expand_v6 "$addr"; e=$E6
+        [[ ${e:29} == :0000:0000 ]] || { bad "NAT64_PREFIXES: в '$x' младшие 32 бита должны быть нулевыми"; continue; }
+        NAT64_HEADS+=("${e:0:29}")
     done
     [[ -n ${STATIC_V4//[[:space:]]/}${STATIC_V6//[[:space:]]/}${DOMAINS//[[:space:]]/} ]] ||
         bad "нечего защищать: STATIC_V4, STATIC_V6 и DOMAINS пусты"
@@ -113,13 +129,17 @@ validate_config() {
 }
 
 # ---------------------------------------------------------------- адреса
-# Печатает IPv4 в каноническом виде; код 1, если это не IPv4.
-norm_v4() {
+# Функции с "_" кладут результат в переменную (N4, E6, C6, M6) без подпроцесса —
+# так быстрее пересобирается таблица; обёртки без "_" печатают результат (для тестов и вывода).
+
+# IPv4 в каноническом виде -> N4; код 1, если это не IPv4.
+_norm_v4() {
     [[ $1 =~ ^([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})$ ]] || return 1
     local a=$((10#${BASH_REMATCH[1]})) b=$((10#${BASH_REMATCH[2]})) c=$((10#${BASH_REMATCH[3]})) d=$((10#${BASH_REMATCH[4]}))
     (( a <= 255 && b <= 255 && c <= 255 && d <= 255 )) || return 1
-    printf '%d.%d.%d.%d' "$a" "$b" "$c" "$d"
+    N4="$a.$b.$c.$d"
 }
+norm_v4() { _norm_v4 "$1" && printf '%s' "$N4"; }
 
 # Публичный ли IPv4 (частные, loopback, multicast и т. п. в блок-список не попадают:
 # так подменённый провайдером ответ DNS вида 127.0.0.1 или 10.x ничего не сломает).
@@ -135,10 +155,13 @@ public_v4() {
     return 0
 }
 
-# Синтаксис IPv6 (без встроенного IPv4): 2..8 групп, не больше одного "::".
+# Синтаксис IPv6 (без встроенного IPv4): 2..8 групп, не больше одного "::",
+# одиночное двоеточие в начале или конце запрещено.
 v6_syntax() {
     local x=${1,,} g n=0
     [[ $x =~ ^[0-9a-f:]{2,39}$ && $x == *:* && $x != *:::* && $x != *::*::* ]] || return 1
+    [[ $x == :* && $x != ::* ]] && return 1
+    [[ $x == *: && $x != *:: ]] && return 1
     local IFS=:
     for g in $x; do
         (( ${#g} <= 4 )) || return 1
@@ -147,10 +170,73 @@ v6_syntax() {
     if [[ $x == *::* ]]; then (( n <= 7 )); else (( n == 8 )) && [[ $x != :* && $x != *: ]]; fi
 }
 
+# Разворачивает IPv6 в 8 групп по 4 hex-цифры -> E6. Вызывать после v6_syntax.
+_expand_v6() {
+    local x=${1,,} head tail g i out=""
+    local -a h=() t=() all=()
+    if [[ $x == *::* ]]; then head=${x%%::*}; tail=${x#*::}; else head=$x; tail=""; fi
+    [[ -n $head ]] && IFS=: read -r -a h <<<"$head"
+    [[ -n $tail ]] && IFS=: read -r -a t <<<"$tail"
+    all=("${h[@]}")
+    for (( i = ${#h[@]} + ${#t[@]}; i < 8; i++ )); do all+=(0); done
+    all+=("${t[@]}")
+    for g in "${all[@]}"; do printf -v g '%04x' "0x$g"; out+=${out:+:}$g; done
+    E6=$out
+}
+expand_v6() { _expand_v6 "$1" && printf '%s' "$E6"; }
+
+# IPv6 в канонической записи RFC 5952 -> C6 (одна запись на адрес — без дублей).
+_canon_v6() {
+    v6_syntax "$1" || return 1
+    local -a g
+    local i best=-1 blen=0 cur=-1 clen=0
+    _expand_v6 "$1"
+    IFS=: read -r -a g <<<"$E6"
+    for (( i = 0; i < 8; i++ )); do
+        printf -v 'g[i]' '%x' "0x${g[i]}"
+        if [[ ${g[i]} == 0 ]]; then
+            (( cur < 0 )) && cur=$i
+            (( ++clen > blen )) && { best=$cur; blen=$clen; }
+        else
+            cur=-1 clen=0
+        fi
+    done
+    local IFS=:
+    if (( blen >= 2 )); then C6="${g[*]:0:best}::${g[*]:best+blen}"
+    else C6="${g[*]}"; fi
+}
+canon_v6() { _canon_v6 "$1" && printf '%s' "$C6"; }
+
+NAT64_HEADS=()   # первые 96 бит префиксов NAT64 в развёрнутом виде (заполняет validate_config)
+
+# IPv6-адрес для IPv4 через NAT64-префикс /96 (RFC 6052) -> M6: $1 — префикс, $2 — IPv4.
+_nat64_map() {
+    local a b c d g7 g8
+    _expand_v6 "${1%/*}"
+    IFS=. read -r a b c d <<<"$2"
+    printf -v g7 '%x' $(( a * 256 + b ))
+    printf -v g8 '%x' $(( c * 256 + d ))
+    _canon_v6 "${E6:0:29}:$g7:$g8" && M6=$C6
+}
+nat64_map() { _nat64_map "$1" "$2" && printf '%s' "$M6"; }
+
+# Публичный ли IPv6 (на входе — после v6_syntax). Адрес внутри NAT64-префикса публичен,
+# только если публичен встроенный в него IPv4.
 public_v6() {
-    case ${1,,} in
-        ::|::1|fe[89ab]?:*|fc*|fd*|ff*|::ffff:*|64:ff9b:*|2001:db8:*) return 1 ;;
+    local e h
+    _expand_v6 "$1"; e=$E6
+    case $e in
+        0000:0000:0000:0000:0000:0000:0000:000[01]) return 1 ;;   # ::, ::1
+        0000:0000:0000:0000:0000:ffff:*) return 1 ;;              # IPv4-mapped
+        fe[89ab]?:*|f[cd]??:*|ff??:*|2001:0db8:*) return 1 ;;     # link-local, ULA, multicast, документация
     esac
+    for h in "${NAT64_HEADS[@]}"; do
+        if [[ ${e:0:29} == "$h" ]]; then
+            public_v4 "$((16#${e:30:2})).$((16#${e:32:2})).$((16#${e:35:2})).$((16#${e:37:2}))"
+            return
+        fi
+    done
+    [[ ${e:0:9} == 0064:ff9b ]] && return 1   # NAT64-префиксы, не указанные в NAT64_PREFIXES
     return 0
 }
 
@@ -164,10 +250,16 @@ load_state() {
     local ip ts n=0 v
     while IFS=$'\t' read -r ip ts; do
         [[ $ts =~ ^[0-9]+$ ]] || continue
-        if v=$(norm_v4 "$ip"); then public_v4 "$v" || continue
-        elif v6_syntax "$ip" && public_v6 "$ip"; then v=${ip,,}
+        if _norm_v4 "$ip"; then v=$N4; public_v4 "$v" || continue
+        elif _canon_v6 "$ip"; then v=$C6; public_v6 "$v" || continue
         else continue; fi
-        LEARNED[$v]=$ts; (( ++n ))
+        # одна запись на адрес: при повторе берём более свежую метку
+        if [[ -z ${LEARNED[$v]+x} ]]; then
+            (( ++n ))
+        elif (( ${LEARNED[$v]} > ts )); then
+            continue
+        fi
+        LEARNED[$v]=$ts
     done < "$STATE_FILE"
     log "Загружено $n сохранённых адресов из $STATE_FILE"
 }
@@ -182,11 +274,15 @@ save_state() {
 }
 
 # Списки выученных адресов через запятую, отсортированные (для nft и сравнения).
+# В IPv6-список входят и NAT64-эквиваленты выученных IPv4 (64:ff9b::<IPv4>).
 dyn_lists() {
-    local ip
+    local ip p
     local -a v4=() v6=()
     for ip in "${!LEARNED[@]}"; do
         if [[ $ip == *:* ]]; then v6+=("$ip"); else v4+=("$ip"); fi
+    done
+    for p in $NAT64_PREFIXES; do
+        for ip in "${v4[@]}"; do _nat64_map "$p" "$ip" && v6+=("$M6"); done
     done
     D4=$( ((${#v4[@]})) && printf '%s\n' "${v4[@]}" | sort -u | paste -sd, )
     D6=$( ((${#v6[@]})) && printf '%s\n' "${v6[@]}" | sort -u | paste -sd, )
@@ -205,11 +301,23 @@ render_iface_rules() {
     return 0
 }
 
+# IPv6-диапазоны: STATIC_V6 и NAT64-эквиваленты STATIC_V4 (префикс/96 + сеть IPv4).
+static6_list() {
+    local out=$STATIC_V6 p x plen
+    for p in $NAT64_PREFIXES; do
+        for x in $STATIC_V4; do
+            plen=32; [[ $x == */* ]] && plen=${x#*/}
+            _nat64_map "$p" "${x%%/*}" && out+=" $M6/$(( 96 + 10#$plen ))"
+        done
+    done
+    printf '%s' "$out"
+}
+
 render_table() {
     local s4 s6 d4 d6 ifr chain verdict
-    s4=$(csv "$STATIC_V4"); s6=$(csv "$STATIC_V6")
+    s4=$(csv "$STATIC_V4"); s6=$(csv "$(static6_list)")
     ifr=$(render_iface_rules)
-    dyn_lists
+    # D4/D6 заранее считает вызывающий (apply_full, check-config): здесь мы в $(...)
     # elements = { ... } только для непустых наборов (пустые фигурные скобки — ошибка nft)
     elems() { [[ -n $1 ]] && printf ' elements = { %s };' "${1//,/, }"; return 0; }
     s4=$(elems "${s4//, /,}"); s6=$(elems "${s6//, /,}"); d4=$(elems "$D4"); d6=$(elems "$D6")
@@ -239,12 +347,12 @@ render_table() {
     printf '}\n'
 }
 
-D4="" D6="" APPLIED_D4="" APPLIED_D6=""
+D4="" D6="" APPLIED_D4="" APPLIED_D6="" N4="" E6="" C6="" M6=""
 
 # Атомарно заменяет всю таблицу: между старыми и новыми правилами нет промежутка.
 apply_full() {
     local rules out
-    dyn_lists                      # в этом процессе: render_table работает в $(...) и D4/D6 не вернёт
+    dyn_lists                      # здесь, а не в render_table: та работает в $(...)
     rules=$(render_table)
     if out=$(nft -f - <<<"$rules" 2>&1); then
         APPLIED_D4=$D4 APPLIED_D6=$D6
@@ -272,7 +380,7 @@ apply_dyn() {
     apply_full
 }
 
-count_csv() { [[ -z $1 ]] && { echo 0; return; }; local t=${1//[^,]/}; echo $(( ${#t} + 1 )); }
+count_csv() { [[ -z $1 ]] && { echo 0; return; }; local c=${1//[^,]/}; echo $(( ${#c} + 1 )); }
 
 # Таблица на месте и не изменена (8 правил-переходов в block: по 4 в output и forward)?
 table_ok() {
@@ -299,6 +407,60 @@ vpn_up_names() {
         done
     done < <(ip -o link show up 2>/dev/null)
     printf '%s' "$out"
+}
+
+is_vpn_dev() {
+    local pat
+    for pat in $VPN_IFACES; do
+        # shellcheck disable=SC2053  # $pat — шаблон с *
+        [[ $1 == $pat ]] && return 0
+    done
+    return 1
+}
+
+# Интерфейс, через который ядро отправит пакет к адресу ($1 — 4 или 6). Пусто — маршрута нет.
+route_dev() {
+    local out
+    out=$(ip -"$1" -o route get "$2" 2>/dev/null) || return 0
+    [[ $out =~ \ dev\ ([^ ]+) ]] && printf '%s' "${BASH_REMATCH[1]}"
+    return 0
+}
+
+# Адрес Claude для проверки маршрута: начало первого диапазона или первый выученный адрес.
+probe_addr() {
+    local x list ip
+    if [[ $1 == 4 ]]; then list=$STATIC_V4; else list=$STATIC_V6; fi
+    for x in $list; do printf '%s' "${x%%/*}"; return 0; done
+    for ip in "${!LEARNED[@]}"; do
+        if [[ $1 == 6 && $ip == *:* ]] || [[ $1 == 4 && $ip != *:* ]]; then printf '%s' "$ip"; return 0; fi
+    done
+}
+
+route_text() {   # $1 — интерфейс маршрута
+    if [[ -z $1 ]]; then echo "нет маршрута (соединения не уходят)"
+    elif is_vpn_dev "$1"; then echo "$1 (туннель) — разрешено"
+    else echo "$1 (мимо туннеля) — отклоняется"; fi
+}
+
+ROUTE_PREV=""
+
+# Сообщает в журнал, когда меняется путь трафика к Claude по IPv4 или IPv6.
+report_routes() {
+    local a4 a6 d4="" d6="" state msg
+    a4=$(probe_addr 4); a6=$(probe_addr 6)
+    [[ -n $a4 ]] && d4=$(route_dev 4 "$a4")
+    [[ -n $a6 ]] && d6=$(route_dev 6 "$a6")
+    state="$d4|$d6"
+    [[ $state == "$ROUTE_PREV" ]] && return 0
+    ROUTE_PREV=$state
+    msg="Маршрут к Claude: IPv4 → $(route_text "$d4"); IPv6 → $(route_text "$d6")"
+    if [[ -n $d4 && -n $d6 ]] && is_vpn_dev "$d4" && ! is_vpn_dev "$d6"; then
+        local hint="Туннель без IPv6: такие соединения отклоняются, приложения переходят на IPv4"
+        [[ $ACTION == drop ]] && hint+=" (при ACTION=drop переход медленный — лучше reject)"
+        warn "$msg. $hint"
+    else
+        log "$msg"
+    fi
 }
 
 RESOLVE_PID="" RESOLVE_OUT=""
@@ -330,8 +492,8 @@ finish_resolve() {
     t=$(now)
     if [[ -r $RESOLVE_OUT.tmp ]]; then
         while IFS= read -r line; do
-            if v=$(norm_v4 "$line"); then public_v4 "$v" || continue
-            elif v6_syntax "$line" && public_v6 "$line"; then v=${line,,}
+            if _norm_v4 "$line"; then v=$N4; public_v4 "$v" || continue
+            elif _canon_v6 "$line"; then v=$C6; public_v6 "$v" || continue
             else continue; fi                      # CNAME, ";; ошибка" и прочее
             (( ++found ))
             [[ -z ${LEARNED[$v]+x} ]] && (( ++added ))
@@ -420,7 +582,9 @@ on_signal() {
 
 describe() {
     log "Kill switch активен: Claude/Anthropic только через [$VPN_IFACES]; действие $ACTION;" \
-        "IPv4-диапазонов $(wc -w <<<"$STATIC_V4"), IPv6-диапазонов $(wc -w <<<"$STATIC_V6"), доменов $(wc -w <<<"$DOMAINS")"
+        "IPv4-диапазонов $(wc -w <<<"$STATIC_V4"), IPv6-диапазонов $(wc -w <<<"$STATIC_V6"), доменов $(wc -w <<<"$DOMAINS");" \
+        "NAT64: ${NAT64_PREFIXES:-выкл.}"
+    ROUTE_PREV=""   # после старта и перечитывания конфига — заново сообщить маршрут
 }
 
 cmd_run() {
@@ -465,6 +629,7 @@ cmd_run() {
         if [[ -n $RESOLVE_PID ]] && ! kill -0 "$RESOLVE_PID" 2>/dev/null; then
             finish_resolve
         fi
+        report_routes
         if [[ -z $RESOLVE_PID ]] && (( $(now) >= next_resolve )); then
             if [[ -n $vpn_now ]] || (( RESOLVE_ONLY_WHEN_VPN_UP == 0 )); then
                 start_resolve
@@ -491,7 +656,7 @@ cmd_check_config() {
     load_config || exit 1
     if (( EUID == 0 )) && command -v nft >/dev/null; then
         local out
-        LEARNED=()
+        LEARNED=(); dyn_lists
         out=$(render_table | nft -c -f - 2>&1) || { err "nft отклонит правила: $out"; exit 1; }
     fi
     echo "Конфиг $CONF в порядке"
@@ -510,10 +675,18 @@ cmd_status() {
     load_state 2>/dev/null
     for ip in "${!LEARNED[@]}"; do if [[ $ip == *:* ]]; then (( ++n6 )); else (( ++n4 )); fi; done
     echo "Адреса:      диапазоны Anthropic: $STATIC_V4 $STATIC_V6; из DNS: IPv4 $n4, IPv6 $n6"
+    echo "NAT64:       ${NAT64_PREFIXES:-выключено}"
+    local a d
+    a=$(probe_addr 4); d=""; [[ -n $a ]] && d=$(route_dev 4 "$a")
+    echo "Маршрут IPv4: $(route_text "$d")"
+    a=$(probe_addr 6); d=""; [[ -n $a ]] && d=$(route_dev 6 "$a")
+    echo "Маршрут IPv6: $(route_text "$d")"
     if listing=$(nft list table inet "$TABLE" 2>/dev/null); then
         awk '/chain (output|forward)/ { c=$2 }
-             /jump block/ { for (i=1;i<=NF;i++) if ($i=="packets") p[c]+=$(i+1) }
-             END { printf "Отклонено:   с хоста (output) %d пакетов, из контейнеров (forward) %d пакетов\n", p["output"], p["forward"] }' <<<"$listing"
+             /jump block/ { f = ($1 == "ip6") ? "6" : "4"
+                            for (i = 1; i <= NF; i++) if ($i == "packets") p[f c] += $(i+1) }
+             END { printf "Отклонено:   IPv4: хост %d, контейнеры %d; IPv6: хост %d, контейнеры %d (пакетов)\n",
+                          p["4output"], p["4forward"], p["6output"], p["6forward"] }' <<<"$listing"
     fi
 }
 
